@@ -57,3 +57,10 @@ video{background:black;aspect-ratio:1;object-fit:cover;border-radius:18px}
 .tempo[data-action=quick] svg{fill:var(--blue)}
 .tempo b{color:var(--mint)}
 .tempo .stats strong{font-size:clamp(1rem,4.6vw,1.35rem)}
+
+#clip:empty{display:none}
+#play.primary{min-width:76px;min-height:46px}
+#avatar{max-width:100%;font-size:.88rem;margin-top:10px}
+#mapA,#mapB{height:clamp(200px,32dvh,310px)}
+#descent{width:100%;min-height:50px;background:var(--card);color:var(--mint);font-weight:650}
+#clip+.row{scroll-margin-top:calc(14px + env(safe-area-inset-top))}

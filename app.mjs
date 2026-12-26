@@ -1,4 +1,4 @@
-import {prepare,match,pitch,review,cursor,sample,parseFile,Frames,complete,restoreRuns,mean,vector} from './engine.mjs'
+import {prepare,match,pitch,review,descents,project,cursor,sample,parseFile,Frames,complete,restoreRuns,mean,vector} from './engine.mjs'
 import {readQR} from './codecs.mjs'
 const $=s=>document.querySelector(s), app=$('#app'),dialog=$('#dialog')
 const mint='#72f7cf',orange='#ffb266',blue='#80cafa'
@@ -41,6 +41,27 @@ function line(c,a,b,color,width=1){
  c.strokeStyle=color;c.lineWidth=width;c.beginPath();c.moveTo(...a);c.lineTo(...b);c.stroke()
 }
 function dot(c,a,color,n=5){c.beginPath();c.arc(...a,n,0,Math.PI*2);c.fillStyle=color;c.fill()}
+const replayIcon=new Image(),face=new Image()
+replayIcon.src='./icon.png'
+try{const photo=localStorage.getItem('arcline-avatar');if(photo?.startsWith('data:image/jpeg;base64,'))face.src=photo}catch{}
+face.onload=()=>draw()
+function drawSkier(c,pt){
+ const [x,y]=pt,img=face.naturalWidth?face:replayIcon
+ dot(c,pt,'#fff',15)
+ if(!img.naturalWidth){dot(c,pt,mint,10);return}
+ c.save();c.beginPath();c.arc(x,y,13,0,Math.PI*2);c.clip();c.drawImage(img,x-13,y-13,26,26);c.restore()
+}
+async function savePhoto(file){
+ if(!file)return
+ try{
+  const img=await createImageBitmap(file),size=Math.min(img.width,img.height)
+  const el=document.createElement('canvas');el.width=el.height=128
+  el.getContext('2d').drawImage(img,(img.width-size)/2,(img.height-size)/2,size,size,0,0,128,128)
+  img.close()
+  const data=el.toDataURL('image/jpeg',.86)
+  localStorage.setItem('arcline-avatar',data);face.src=data
+ }catch{notice('Could not save this image. Try a smaller photo.')}
+}
 function hero(){
  const {c,w,h}=canvas($('#art'))
  const glow=c.createRadialGradient(w*.71,60,2,w*.71,60,92)
@@ -86,7 +107,7 @@ function hero(){
 }
 function home(){
  if(runs.length)return openRun(runs[0])
- show('<section class="hero"><div class="eyebrow">Downhill &nbsp; / &nbsp; Turn analysis</div><h1>Find your rhythm.</h1><canvas id="art" aria-label="A skier carving linked turns beneath the peaks"></canvas><p>Review each turn, replay your line and find your steadiest stretch.</p>'+button('import','Import a run','primary wide')+button('scan','Scan watch replay','wide')+'</section>'+row('sample','Explore a sample run','Broadway · Bear Creek · 24 turns')+button('guide','How to get runs from Garmin','link')+'<p class="sub">Your runs stay on this device. Back them up before clearing site data.</p>')
+ show('<section class="hero"><div class="eyebrow">Downhill &nbsp; / &nbsp; Turn analysis</div><h1>Find your rhythm.</h1><canvas id="art" aria-label="A skier carving linked turns beneath the peaks"></canvas><p>Review each turn, replay your line and find your steadiest stretch.</p>'+button('scan','Scan watch replay','primary wide')+button('import','Import a saved file','wide')+'</section>'+row('sample','Explore a sample run','Broadway · Bear Creek · 24 turns')+button('guide','How to get runs from Garmin','link')+'<p class="sub">Your runs stay on this device. Back them up before clearing site data.</p>')
  draw=hero;draw()
 }
 function strokeMap(el,lines,overlay,zoom=1,pan=[0,0]){
@@ -100,8 +121,20 @@ function strokeMap(el,lines,overlay,zoom=1,pan=[0,0]){
  for(const {pts,color,width,trail} of lines){
   let a=project(pts[0])
   for(let i=1;i<pts.length;i++){
-   const b=project(pts[i]);if(!pts[i].gap){line(c,a,b,typeof color==='function'?color(i-1):color,width);if(trail)hits.push({a,b,trail})}
+   const b=project(pts[i])
+   if(!pts[i].gap){
+    if(pts[i].phase!=='Lift')line(c,a,b,typeof color==='function'?color(i-1):color,width)
+    if(trail)hits.push({a,b,trail})
+   }
    a=b
+  }
+  if(!trail&&pts.some(p=>p.phase==='Lift')){
+   c.save();c.beginPath();c.setLineDash([1,7]);c.strokeStyle='#ff6776';c.lineWidth=4
+   for(let i=1;i<pts.length;i++)if(pts[i].phase==='Lift'&&!pts[i].gap){
+    if(i===1||pts[i-1].phase!=='Lift')c.moveTo(...project(pts[i-1]))
+    c.lineTo(...project(pts[i]))
+   }
+   c.stroke();c.restore()
   }
  }
  c.font='bold 12px -apple-system, sans-serif';c.fillStyle='#e6f6ff';c.fillText('↑ N',13,22)
@@ -123,10 +156,10 @@ function lane(q,r,id,fraction){
  }
  strokeMap($('#map'+id),[{pts:points,color,width:3}],(c,xy)=>{
   if(fresh){
-   dot(c,xy(active),'#081624',9);dot(c,xy(active),'#f9ffff',6)
+   drawSkier(c,xy(active))
   }
  })
- const label=turn?(turn.angle>0?'Right':'Left')+' '+(turn.index+1)+' · '+fmt(Math.abs(turn.angle))+'° path':fresh?'Between turns':'GPS gap'
+ const label=fresh&&p.phase!=='Skiing'?p.phase:turn?(turn.angle>0?'Right':'Left')+' '+(turn.index+1)+' · '+fmt(Math.abs(turn.angle))+'° path':fresh?'Skiing':'GPS gap'
  const pace=at?.pace,lead=Math.round(pace?.lead??0)
  const delta=lead===0?'On target':clock(Math.abs(lead))+(lead>0?' ahead':' behind')
  const time=pace?.finish==null?'—':clock(pace.finish)
@@ -149,6 +182,10 @@ function play(){
  if(head>=range[1]-.01||head<range[0])head=range[0]
  let last=performance.now()
  $('#play').textContent='Pause'
+ const controls=$('#play').parentElement
+ if($('#liveA').getBoundingClientRect().bottom>document.querySelector('nav').getBoundingClientRect().top||controls.getBoundingClientRect().top<0){
+  controls.scrollIntoView({block:'start',behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'instant':'smooth'})
+ }
  function tick(now){
   if(now-last>65){head=Math.min(range[1],head+(now-last)*playbackSpeed/1000);last=now;paint()}
   if(head>=range[1])pause();else frame=requestAnimationFrame(tick)
@@ -210,25 +247,54 @@ function coach(q){
  '<details><summary>How scoring works</summary><p>Rhythm uses average absolute deviation from mean turn time as a percentage, subtracted from 100 with a minimum of zero. Four clear turns are needed. Symmetry compares the shorter and longer side averages. GPS direction changes describe your path. Measuring ski-edge angle or foot pressure requires other sensors.</p></details>'
 }
 const laneHTML=id=>'<div class="stack"><canvas id="map'+id+'" aria-label="Run '+id+' track"></canvas><div id="live'+id+'" class="stack"></div></div>'
-function openRun(r,comparison=null){
+function sessionStats(q){
+ const t=q.timeline
+ return stats(['Ski',clock(t.ski)],['Lift',clock(t.lift)],['Stopped',clock(t.paused)])+
+ (t.unknown?'<small>'+clock(t.unknown)+' without reliable GPS</small>':'')+
+ (t.lifts.length?'<small>Red dotted line · estimated lift rides</small><details><summary>Each lift ride</summary>'+t.lifts.map(([a,b],i)=>'<p>Lift '+(i+1)+' · '+clock(q.data[b].t-q.data[a-1].t)+'</p>').join('')+'</details>':'')
+}
+function profile(q,t){
+ if(!q.eligible||q.clear.length<4||q.timeline.lift)return ''
+ const speeds=q.clear.map(a=>a.length/a.seconds)
+ const sections=[[],[],[]]
+ if(t)q.clear.forEach((turn,i)=>{
+  const loc=project(t,q.data[Math.floor((turn.a+turn.b)/2)])
+  if(loc.offset<35)sections[Math.min(2,Math.floor(3*loc.along/t.length))].push(speeds[i])
+ })
+ const bands=sections.map((a,i)=>{
+  a.sort((a,b)=>a-b)
+  return '<div class="row"><span>'+['Upper','Middle','Lower'][i]+'</span><b>'+(a.length<4?'—':mph(a[Math.floor(a.length/4)])+'–'+mph(a[Math.floor((a.length-1)*.75)])+' mph')+'</b></div>'
+ })
+ return '<section class="card"><h2>Your turn speeds</h2><p>'+mph(mean(speeds))+' mph average across clear turns</p>'+(t?bands.join(''):'')+'<small>Middle half of your speeds, with at least four measured turns per section. These are observations only.</small></section>'
+}
+function openRun(session,comparison=null,index=null){
+ const parts=descents(session,trails)
+ index??=0
+ const r=parts[index-1]||session
+ const selector=parts.length?'<select id="descent" aria-label="View session or descent">'+opt(0,'Full session · '+clock(session.stopped-session.started),index===0)+parts.map((p,i)=>opt(i+1,'Descent '+(i+1)+' · '+clock(p.stopped-p.started),index===i+1)).join('')+'</select><small>Estimated from elevation. The full session includes lifts.</small>':''
  current=r;report=review(r);other=comparison?{run:comparison,report:review(comparison)}:null
  const q=report,t=trailOf(r),duration=r.stopped-r.started
  selected=0;head=0;range=[0,duration];playbackSpeed=4
  const options=r.sample?[{...sample(t,4),goal:r.goal}]:q.eligible?runs.filter(x=>x.id!==r.id&&t&&x.trailID===t.id&&complete(x)):[]
  const result=!q.eligible?'Partial recording. Import a complete ArcLine backup or scan this run again to recover missing points.':
+   q.timeline.lift?'Select a descent to compare ski time against the target.':
    q.breaks?'GPS gaps prevent a continuous pace comparison.':
-   (Math.round(duration)===r.goal?'Finished on target':clock(Math.abs(duration-r.goal))+(duration<r.goal?' under':' over')+' the target')+'. Compare only equivalent routes.'
+   (Math.round(q.timeline.ski)===r.goal?'Finished on target':clock(Math.abs(q.timeline.ski-r.goal))+(q.timeline.ski<r.goal?' under':' over')+' the target')+'. Compare only equivalent routes.'
  const comparisonUI=options.length?'<select id="compare" aria-label="Compare runs">'+opt('','Solo replay',!other)+options.map((x,i)=>opt(i,x.sample?'Compare shorter turns':date(x)+' · '+clock(x.stopped-x.started),other?.run.id===x.id)).join('')+'</select>':''
- show('<div class="row"><span class="eyebrow">'+date(r)+'</span>'+button('import','Import +')+'</div><h1>'+text(name(r))+'</h1><p>'+(t?text(marker(t)+' · '+t.resort):'GPS track')+'</p>'+
- '<section class="card">'+stats(['Turns',q.turns.length],['Duration',clock(duration)],['Distance',miles(q.meters),'mi'])+
+ show(selector+'<div class="row"><span class="eyebrow">'+date(r)+'</span>'+button('import','Import +')+'</div><h1>'+text(q.timeline.lift?'Ski session':name(r))+'</h1><p>'+(t?text(marker(t)+' · '+t.resort):'GPS track')+'</p>'+
+ '<section class="card">'+stats(['Turns',q.turns.length],['Duration',clock(duration)],['Distance',miles(q.meters),'mi'])+sessionStats(q)+
+ '<div class="row" id="clip"></div><div class="row"><button id="play" class="primary" data-action="play">Play</button><input aria-label="Replay position" type="range" id="progress" min="0" step="any" max="'+duration+'" value="0"><button id="rate" data-action="rate">4×</button></div>'+
  (other?'<div class="split"><b>A · This run</b><b>B · Comparison</b>'+laneHTML('A')+laneHTML('B')+'</div><small>Aligned by elapsed percentage. Each run has its own clock.</small>'+stats(['Rhythm A / B',fmt(q.score)+' / '+fmt(other.report.score)],['Turns A / B',q.turns.length+' / '+other.report.turns.length],['Avg. s A / B',fmt(q.avg,1)+' / '+fmt(other.report.avg,1)]):laneHTML('A'))+
- '<div class="row" id="clip"></div><div class="row"><button id="play" data-action="play">Play</button><input aria-label="Replay position" type="range" id="progress" min="0" step="any" max="'+duration+'" value="0"><button id="rate" data-action="rate">4×</button></div>'+
- '<small><span class="accent">● On rhythm</span> &nbsp; <span class="warn">● Varied</span> &nbsp; <span class="blue">● Unscored</span></small><small>Mint marks turns within 20% of average time. Pitch is from mapped terrain. Pace compares distance along this recording with an even target. Finish pace projects the average so far.'+(q.breaks?' GPS gaps are left blank.':'')+'</small>'+comparisonUI+'</section>'+
+ '<small><span class="accent">● On rhythm</span> &nbsp; <span class="warn">● Varied</span> &nbsp; <span class="blue">● Unscored</span></small><details><summary>How to read the replay</summary><p>Mint marks turns within 20% of average time. Pitch is from mapped terrain. Pace compares distance along this recording with an even target. Finish pace projects the average so far.'+(q.breaks?' GPS gaps are left blank.':'')+'</p></details>'+comparisonUI+'</section>'+
+ '<details class="card"><summary>My replay marker</summary><p>Choose a photo to keep on this device.</p><input id="avatar" type="file" accept="image/*"><button id="clearAvatar">Use skier icon</button></details>'+profile(q,t)+
  '<section class="card"><h2>Turn coaching</h2>'+coach(q)+'</section>'+compareTempo(q)+
  (q.turns.length?'<section class="card"><div class="row"><button id="prev" data-action="prev" class="circle" aria-label="Previous turn">‹</button><h2 id="which"></h2><button id="next" data-action="next" class="circle" aria-label="Next turn">›</button></div><canvas id="detail" aria-label="Selected turn highlighted"></canvas><input id="turn" aria-label="Turn number" type="range" min="0" value="0" max="'+(q.turns.length-1)+'"><div id="metrics" class="stack"></div></section>':'<p>No clear turns. GPS may have been too sparse.</p>')+
  '<section class="card">'+stats(['Top speed',mph(q.peak),'mph'],['Mean pulse',fmt(q.pulse),'bpm'],['Time goal',clock(r.goal)])+'<small>'+result+'</small></section>'+button('scan','Scan watch replay')+(r.sample?button('closeSample','Close sample','link'):''))
+ $('#avatar').onchange=e=>savePhoto(e.target.files[0])
+ $('#clearAvatar').onclick=()=>{try{localStorage.removeItem('arcline-avatar')}catch{}face.removeAttribute('src');$('#avatar').value='';draw()}
  $('#progress').oninput=e=>{pause();head=+e.target.value;resetClip();paint()}
- if($('#compare'))$('#compare').onchange=e=>openRun(r,e.target.value===''?null:options[+e.target.value])
+ if($('#descent'))$('#descent').onchange=e=>openRun(session,null,+e.target.value)
+ if($('#compare'))$('#compare').onchange=e=>openRun(session,e.target.value===''?null:options[+e.target.value],index)
  if($('#turn'))$('#turn').oninput=e=>selectTurn(+e.target.value)
  draw=()=>{paint();selectTurn(selected,false)};draw()
 }
@@ -309,7 +375,7 @@ function popup(html){
 }
 function guide(){
  const title='<h3>Scan a saved run</h3><p>Stop and save on your watch. Before leaving the summary or starting another run, tap “Tap to scan GPS + HR.” Keep the codes private. Scan them here until the run opens.</p>'+button('scan','Scan watch replay','primary')
- popup(title+'<h3>Add to your iPhone</h3><p>Open this page in Safari. Choose Share → Add to Home Screen → Open as Web App. Open it once while online before leaving for the mountain.</p><h3>Import without a scan</h3><ol><li>On your watch record one descent, stop and save. Sync with Garmin Connect.</li><li>In Safari open the activity on <a href="https://connect.garmin.com/modern/activities" target="_blank" rel="noopener">Garmin Connect</a>. Use the gear menu and Export Original or Export to GPX. Request the desktop website if needed.</li><li>Open this app and choose Import. Select the downloaded ZIP, FIT, GPX, TCX or ArcLine backup in Files.</li></ol><p>Original FIT preserves the most sensor data. GPS estimates path change, not ski-edge angle. This web app reviews saved runs and has no live Bluetooth connection.</p><h3>Privacy</h3><p>Files and camera frames are processed here. No tracks, pulse data or photos are uploaded. GitHub Pages serves the app files. Use Season to save a private backup. It contains unencrypted location and pulse data.</p>'+button('update','Check for updates'))
+ popup(title+'<h3>Add to your iPhone</h3><p>Open this page in Safari. Choose Share → Add to Home Screen → Open as Web App. Open it once while online before leaving for the mountain.</p><h3>Import without a scan</h3><ol><li>On your watch record one descent, stop and save. Sync with Garmin Connect.</li><li>In Safari open the activity on <a href="https://connect.garmin.com/modern/activities" target="_blank" rel="noopener">Garmin Connect</a>. Use the gear menu and Export Original or Export to GPX. Request the desktop website if needed.</li><li>Open this app and choose Import. Select the downloaded ZIP, FIT, GPX, TCX or ArcLine backup in Files.</li></ol><p>Original FIT preserves the most sensor data. GPS estimates path change, not ski-edge angle. This web app reviews saved runs and has no live Bluetooth connection.</p><h3>Privacy</h3><p>Files and camera frames are processed here. No tracks, pulse data or photos are uploaded. GitHub Pages serves the app files. A replay photo stays on this device and is excluded from backups. Use Season to save a private backup. It contains unencrypted location and pulse data.</p>'+button('update','Check for updates'))
 }
 function database(){
  return new Promise((resolve,reject)=>{
@@ -447,7 +513,7 @@ async function boot(){
     check()
    }
    reg.onupdatefound=watch;watch()
-   navigator.serviceWorker.ready.then(()=>$('#status').textContent='Offline ready · Web 1.2.0')
+   navigator.serviceWorker.ready.then(()=>$('#status').textContent='Offline ready · Web 1.3.0')
    let checked=Date.now()
    const refresh=()=>{
     checked=Date.now()

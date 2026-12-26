@@ -44,7 +44,7 @@ export function pitch(t,p){
 }
 function rhythm(a){const avg=mean(a.map(t=>t.seconds));return Math.round(100*Math.max(0,1-mean(a.map(t=>Math.abs(t.seconds-avg)))/avg))}
 export function review(run){
- const data=run.data.map(p=>({...p})),turns=[]
+ const data=run.data.map(p=>({...p})),turns=[],timeline=skiTimeline(data)
  let meters=0,peak=0,block=[],breaks=0
  function finish(){
   const group=block;block=[]
@@ -85,12 +85,14 @@ export function review(run){
   const prev=data[i-1];p.meters=meters
   if(prev){
    if(!step(prev,p)){finish();p.gap=true;breaks++;return}
+   if(p.phase!=='Skiing'){finish();return}
    const d=distance(prev,p)
    p.speed??=d/(p.t-prev.t)
    if(p.speed>=1)meters+=d
    p.meters=meters
    if(p.course==null&&d>3)p.course=Math.atan2(...vector(prev,p))/rad
   }
+  if(p.phase!=='Skiing'){finish();return}
   if(valid(p.speed,0,50))peak=Math.max(peak,p.speed)
   if(p.course==null||!(p.speed>2.5)){finish();return}
   const old=block.at(-1)?.h??p.course,diff=Math.atan2(Math.sin((p.course-old)*rad),Math.cos((p.course-old)*rad))/rad
@@ -106,7 +108,7 @@ export function review(run){
  const score=eligible&&clear.length>=4?rhythm(clear):null
  const {best,pair}=score===null?{best:null,pair:null}:highlights(turns,data)
  const pulse=mean(data.map(p=>p.hr).filter(Number.isFinite))
- return {data,turns,clear,avg,score,symmetry,l,r,meters,peak,pulse,best,pair,breaks,eligible}
+ return {data,timeline,turns,clear,avg,score,symmetry,l,r,meters,peak,pulse,best,pair,breaks,eligible}
 }
 // Four alternating turns per clip. Rank by time, independently of speed and pulse.
 function highlights(turns,data){
@@ -201,6 +203,7 @@ export function normalize(x){
   if(data.length&&p.t===data.at(-1).t)continue
   check(!data.length||p.t>data.at(-1).t,'Timestamps are out of order. Choose a single activity.')
   const q={t:p.t,lat:p.lat,lon:p.lon}
+  if(p.paused===true)q.paused=true
   for(const [key,a,b] of [['speed',0,50],['course',0,360],['alt',-500,10000],['hr',25,250]])if(valid(p[key],a,b))q[key]=p[key]
   data.push(q)
  }
@@ -267,7 +270,7 @@ export class Frames {
   for(let i=13;i<d.byteLength;i+=17){
    const hr=d.getUint8(i+16),course=d.getUint16(i+14),alt=d.getInt16(i+10),speed=d.getUint16(i+12)
    data.push({t:started+d.getUint16(i),lat:d.getInt32(i+2)/1e6,lon:d.getInt32(i+6)/1e6,
-     alt:alt===-32768?null:alt/10,speed:speed===65535?null:speed/100,course:course===65535?null:course,hr:hr||null})
+     alt:alt===-32768?null:alt/10,paused:speed===65534,speed:speed>=65534?null:speed/100,course:course===65535?null:course,hr:hr||null})
   }
   this.packets.set(idx,data)
   const received=this.packets.size
@@ -296,10 +299,70 @@ export function cursor(q,r,elapsed,endOfClip=false){
  const closing=i>0&&now===p.t&&q.turns[pts[i-1].turn]?.b===i?q.turns[pts[i-1].turn]:null
  const turn=endOfClip&&closing?closing:q.turns[p.turn]??closing
  let pace=null
- if(q.eligible&&!q.breaks&&q.meters>=40&&r.goal>0){
-  const fraction=Math.min(1,meters/q.meters),lead=fraction*r.goal-elapsed
-  const finish=elapsed>=6&&meters>=30&&meters>elapsed?elapsed/fraction:null
+ if(q.eligible&&!q.breaks&&!q.timeline?.lift&&q.meters>=40&&r.goal>0){
+  const active=blend('skiTime')??elapsed
+  const fraction=Math.min(1,meters/q.meters),lead=fraction*r.goal-active
+  const finish=active>=6&&meters>=30&&meters>active?active/fraction:null
   pace={fraction,lead,finish,remaining:Math.max(0,q.meters-meters)}
  }
  return {marker,p,turn,pace}
+}
+
+// A lift starts a new review window only. The original session stays in history.
+function windows(d){
+ const parts=[],lifts=[]
+ let top,bottom,prev,climbing=false,rise=0,fall=0,detected=false
+ function keep(a,b){
+  if(b<=a||d[b].t-d[a].t<15||d[a].alt-d[b].alt<18||distance(d[a],d[b])<60)return
+  parts.push([a,b])
+ }
+ for(let i=0;i<d.length;i++){
+  const z=d[i].alt
+  if(!Number.isFinite(z))continue
+  if(prev!=null&&d[i].t-d[prev].t>6){
+   rise=fall=0
+   if(climbing)top=i
+   else bottom=i
+  }
+  prev=i
+  if(top==null)top=bottom=i
+  if(climbing){
+   if(z>=d[top].alt)top=i
+   fall=d[top].alt-z>=5?fall+1:0
+   if(fall>=3){if(top>bottom)lifts.push([bottom+1,top]);climbing=false;rise=0;bottom=i}
+  }else{
+   if(z>=d[top].alt&&!rise&&z-d[bottom].alt<10)top=i
+   if(z<=d[bottom].alt)bottom=i
+   rise=z-d[bottom].alt>=18?rise+1:0
+   if(rise>=6&&z-d[bottom].alt>=25&&d[i].t-d[bottom].t>=20&&distance(d[bottom],d[i])>=50){
+    keep(top,bottom)
+    detected=climbing=true;fall=0;top=i
+   }
+  }
+ }
+ if(detected&&!climbing)keep(top,bottom)
+ if(climbing&&top>bottom)lifts.push([bottom+1,top])
+ return {parts,lifts}
+}
+export function descents(r,trails){
+ if(!complete(r))return []
+ return windows(r.data).parts.map(([a,b])=>{
+  const data=r.data.slice(a,b+1)
+  return {...r,started:data[0].t,stopped:data.at(-1).t,data,expectedSamples:null,trailID:match(trails,data)?.id||null}
+ })
+}
+function skiTimeline(d){
+ const {lifts}=windows(d)
+ const totals={ski:0,lift:0,paused:0,unknown:0,lifts}
+ for(const [a,b] of lifts)for(let i=a;i<=b;i++)d[i].phase='Lift'
+ for(let i=1;i<d.length;i++){
+  const p=d[i],a=d[i-1],dt=p.t-a.t
+  if(!step(a,p)){p.phase='GPS gap';totals.unknown+=Math.max(0,dt)}
+  else if(p.paused||(p.phase!=='Lift'&&(p.speed??distance(a,p)/dt)<1)){p.phase='Stopped';totals.paused+=dt}
+  else if(p.phase==='Lift')totals.lift+=dt
+  else {p.phase='Skiing';totals.ski+=dt}
+  p.skiTime=totals.ski
+ }
+ if(d.length){d[0].phase=d[1]?.phase||'Skiing';d[0].skiTime=0}
+ return totals
 }
