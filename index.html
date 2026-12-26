@@ -6,7 +6,7 @@
 <meta name="theme-color" content="#071521">
 <meta name="referrer" content="no-referrer">
 <meta name="apple-mobile-web-app-capable" content="yes">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; media-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self' https://arcline-private-sync.sethseneca.workers.dev; img-src 'self' data:; media-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'none'">
 <title>ArcLine · Ski</title>
 <link rel="manifest" href="app.webmanifest">
 <link rel="apple-touch-icon" href="icon.png">
@@ -18,6 +18,7 @@
 <header><div class="brand"><img src="icon.png" alt="">ArcLine</div><button id="guide" data-action="guide" aria-label="Help and privacy">?</button></header>
 <div id="updates"></div>
 <div id="notice" role="status"></div>
+<div id="private-sync-state" class="sync-state" role="status"></div>
 <main id="app"><p>Loading your mountain guide…</p></main>
 <input hidden id="file" type="file" multiple>
 <footer><div id="status">On this device</div><div>Trail data from <a href="https://openskimap.org/">OpenSkiMap</a> and <a href="https://www.openstreetmap.org/copyright">© OpenStreetMap contributors</a> · <a href="https://opendatacommons.org/licenses/odbl/1-0/">ODbL</a></div><div><a href="trails.json" download>Trail data</a> · <a href="NOTICES.txt">Credits</a></div></footer>

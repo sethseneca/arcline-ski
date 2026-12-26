@@ -344,12 +344,34 @@ function windows(d){
  if(climbing&&top>bottom)lifts.push([bottom+1,top])
  return {parts,lifts}
 }
-export function descents(r,trails){
- if(!complete(r))return []
- return windows(r.data).parts.map(([a,b])=>{
+// Keep the original session as the only saved item. Derived runs share
+// its ID, so comparisons must also identify the start of the descent.
+export function breakdown(r,trails){
+ const w=windows(r.data),hasLift=w.lifts.length>0
+ const parts=complete(r)?w.parts.map(([a,b])=>{
   const data=r.data.slice(a,b+1)
   return {...r,started:data[0].t,stopped:data.at(-1).t,data,expectedSamples:null,trailID:match(trails,data)?.id||null}
- })
+ }):[]
+ return {session:r,parts,hasLift,records:complete(r)?(hasLift?parts:[r]):[]}
+}
+// Jump targets use the original session clock. Include the preceding fix
+// when drawing each section so the boundary segment stays connected.
+export function replaySections(r){
+ const {parts,lifts}=windows(r.data)
+ if(!lifts.length)return []
+ const starts=lifts.map(([a,b],i)=>({first:a===1?0:a,label:'Lift '+(i+1)}))
+ const tops=new Set(lifts.map(([a,b])=>b))
+ parts.forEach(([a,b],i)=>starts.push({first:tops.has(a)?a+1:a,label:'Descent '+(i+1),pass:i}))
+ starts.sort((a,b)=>a.first-b.first)
+ if(starts[0].first===1)starts[0].first=0
+ if(starts[0].first>0)starts.unshift({first:0,label:'Start of day'})
+ return starts.map((s,i)=>({...s,last:(starts[i+1]?.first??r.data.length)-1,offset:r.data[s.first].t-r.started}))
+}
+export function descents(r,trails){return breakdown(r,trails).parts}
+export function comparisons(r,records){
+ if(!complete(r)||!r.trailID)return []
+ return records.filter(x=>complete(x)&&x.trailID===r.trailID&&(x.id!==r.id||x.started!==r.started))
+  .sort((a,b)=>b.started-a.started)
 }
 function skiTimeline(d){
  const {lifts}=windows(d)

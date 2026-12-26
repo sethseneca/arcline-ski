@@ -1,5 +1,5 @@
-const prefix='arcline-ski-web-',version=prefix+'1.3.0'
-const files=['./','./index.html','./icon.png','./app.webmanifest','./app.mjs','./engine.mjs','./codecs.mjs','./styles.css','./trails.json','./NOTICES.txt']
+const prefix='arcline-ski-web-',version=prefix+'1.5.0'
+const files=['./','./index.html','./icon.png','./app.webmanifest','./app.mjs','./engine.mjs','./private-sync.mjs','./codecs.mjs','./styles.css','./trails.json','./NOTICES.txt']
 self.addEventListener('install',event=>event.waitUntil(caches.open(version).then(cache=>cache.addAll(files.map(path=>new Request(path,{cache:'reload'}))))))
 self.addEventListener('message',event=>{if(event.data==='activate')self.skipWaiting()})
 self.addEventListener('activate',event=>event.waitUntil((async()=>{

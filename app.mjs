@@ -1,10 +1,11 @@
-import {prepare,match,pitch,review,descents,project,cursor,sample,parseFile,Frames,complete,restoreRuns,mean,vector} from './engine.mjs'
+import {prepare,match,pitch,review,breakdown,comparisons,replaySections,project,cursor,sample,parseFile,Frames,complete,restoreRuns,mean,vector} from './engine.mjs'
+import {pairPrivate,startPrivate,readPairing} from './private-sync.mjs'
 import {readQR} from './codecs.mjs'
 const $=s=>document.querySelector(s), app=$('#app'),dialog=$('#dialog')
 const mint='#72f7cf',orange='#ffb266',blue='#80cafa'
 const levels={novice:['● Beginner','#8ee8cf'],easy:['● Green','#69e38a'],intermediate:['■ Blue',blue],advanced:['◆ Black','#effaff'],expert:['◆◆ Double black','#d090ff']}
 const text=x=>String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))
-const clock=t=>{const s=Math.max(0,Math.round(t));return Math.floor(s/60)+':'+String(s%60).padStart(2,'0')}
+const clock=t=>{const s=Math.max(0,Math.round(t));const pad=n=>String(n).padStart(2,'0');return (s>=3600?Math.floor(s/3600)+':'+pad(Math.floor(s/60)%60):Math.floor(s/60))+':'+pad(s%60)}
 const fmt=(n,d=0)=>Number.isFinite(n)?n.toFixed(d):'—'
 const miles=m=>fmt(m/1609.344,2), mph=v=>v==null?'—':fmt(v*2.23694,1)
 const date=r=>r.sample?'Simulated run':new Date(r.started*1000).toLocaleString(undefined,{month:'short',day:'numeric',year:'numeric',hour:'numeric',minute:'2-digit'})
@@ -17,6 +18,50 @@ const season=r=>{const [m,,y]=new Date(r.started*1000).toLocaleDateString('en-US
 const notice=s=>{$('#notice').textContent=s;if(s)window.scrollTo(0,0)}
 let trails=[],runs=[],db,current,report,other,chosen,draw=()=>{},stopCamera,frame,selected=0,view='home',resort='Bear Creek',level='',query='',year='',filter='',goal=300
 let pendingImports=0,reloadPending=false
+const PRIVATE_ENDPOINT='https://arcline-private-sync.sethseneca.workers.dev/inbox'
+let privateStop=null, privatePaired=false, currentSync=null, privateSignature='', privateNotice=''
+function syncBadge(message,action=''){
+ const el=$('#private-sync-state');if(!el)return
+ el.innerHTML='<span>'+text(message)+'</span>'+(action?button(action,action==='syncLive'?'View live run':'Set up sync','link'):'')
+}
+function privatePairDialog(){
+ if(privatePaired){notice('Private sync is already paired. Keep your existing setup.');return}
+ popup('<h3>Private automatic sync</h3><p>One-time setup. Your watch must be paired with your iPhone and connected through Garmin Connect. Enter the private Replay code. Keep this code private.</p><label for="private-code">Private Replay code</label><input id="private-code" type="password" autocomplete="off" autocapitalize="none" spellcheck="false">'+button('syncPairSave','Connect securely','primary')+'<p id="pair-result" role="status"></p><p>Original Garmin activity and private backups remain your recovery path.</p>')
+}
+async function privateSavePair(){
+ const el=$('#private-code');if(!el||privatePaired)return;const code=el.value;el.value='';$('#pair-result').textContent='Connecting…'
+ try{await pairPrivate(code,PRIVATE_ENDPOINT);dialog.close();await privateBoot();notice('Private sync connected. Start on your Garmin.')}
+ catch{const status=$('#pair-result');if(status)status.textContent='Could not connect. Check the private code and internet connection.'}
+}
+function liveSyncView(){
+ if(!currentSync){home();return}
+ const g=currentSync,p=g.data.at(-1),r={started:g.started,stopped:p?.t||g.started,data:g.data,goal},t=p?match(trails,r.data):null
+ const delayed=!p||Date.now()/1000-p.t>18,active=!delayed&&!g.pending
+ // Avoid re-running full-day turn analysis for each new GPS batch; only display sensor summary and track.
+ show('<section class="card"><div class="eyebrow">'+(g.pending?'Finishing sync':delayed?'Waiting for GPS or connection':'Recording on Garmin')+'</div><h1>'+text(t?.name||(p?'Your ski day':'Waiting for GPS'))+'</h1>'+stats(['Elapsed',clock(r.stopped-r.started)],['GPS points',g.data.length],['Speed',active&&p.speed>=0?mph(p.speed):'—','mph'],['Heart rate',active&&p.hr>=25?p.hr:'—','bpm'])+(g.data.length>1?'<canvas id="line" aria-label="Recorded GPS track"></canvas>':'')+'<p>Keep recording on the watch. The live view updates while this app is open and the phone is online.</p>'+button('history','Open saved runs')+'</section>','live')
+ if(g.data.length>1){draw=()=>strokeMap($('#line'),[{pts:g.data,color:mint,width:4}],(c,f)=>drawSkier(c,f(p)));draw()}
+}
+async function privateBoot(){
+ privateStop?.();privateStop=null
+ if(!db){syncBadge('Private sync needs local storage');return}
+ try{privatePaired=!!await readPairing();if(!privatePaired){syncBadge('Garmin · automatic sync not paired','syncPair');return}
+ syncBadge('Garmin · ready to sync')
+ privateStop=await startPrivate({endpoint:PRIVATE_ENDPOINT,prior:id=>runs.find(r=>r.started===id&&complete(r)&&r.expectedSamples>=2),
+  async save(r){
+   r.goal=goal;await save([r],true)
+   const stored=(await readRuns()).find(x=>x.id===r.id)
+   return !!stored&&complete(stored)&&stored.stopped===r.stopped&&JSON.stringify(stored.data)===JSON.stringify(r.data)
+  },
+  progress(g,bad){
+   if(bad){syncBadge('Sync incomplete · keep your Garmin activity');return}
+   const before=currentSync;currentSync=g
+   if(g){const label=g.pending?'Garmin · finishing sync':Date.now()/1000-(g.data.at(-1)?.t??0)>18?'Garmin · catching up':'Garmin · recording';syncBadge(label,'syncLive');const sig=[g.started,g.data.length,g.pending,label].join();if(sig!==privateSignature&&view==='live'&&!dialog.open){liveSyncView();privateSignature=sig}}
+   else {syncBadge(before?'Garmin · saved on this device':'Garmin · ready to sync');privateSignature='';if(before&&view==='live'&&!dialog.open)home()}
+  },failed(){syncBadge('Garmin · sync paused, will retry')}
+ })
+ }catch{syncBadge('Garmin · setup unavailable','syncPair')}
+}
+
 function finishUpdate(){
  if(reloadPending&&!pendingImports&&!stopCamera)location.reload()
 }
@@ -106,6 +151,7 @@ function hero(){
 
 }
 function home(){
+ if(currentSync)return liveSyncView()
  if(runs.length)return openRun(runs[0])
  show('<section class="hero"><div class="eyebrow">Downhill &nbsp; / &nbsp; Turn analysis</div><h1>Find your rhythm.</h1><canvas id="art" aria-label="A skier carving linked turns beneath the peaks"></canvas><p>Review each turn, replay your line and find your steadiest stretch.</p>'+button('scan','Scan watch replay','primary wide')+button('import','Import a saved file','wide')+'</section>'+row('sample','Explore a sample run','Broadway · Bear Creek · 24 turns')+button('guide','How to get runs from Garmin','link')+'<p class="sub">Your runs stay on this device. Back them up before clearing site data.</p>')
  draw=hero;draw()
@@ -144,17 +190,35 @@ function strokeMap(el,lines,overlay,zoom=1,pan=[0,0]){
  return hits
 }
 let range,head=0,playbackSpeed=4
+function jumpTo(index){
+ const section=report.sections[index]
+ if(!section)return
+ resetClip()
+ head=section.offset
+ paint()
+}
+function jumpMenu(sections){
+ if(!sections.length)return ''
+ return '<div class="row"><button id="backSection" aria-label="Previous lift or descent" class="circle">‹</button>'+
+  '<select id="jump" aria-label="Jump to a lift or descent">'+sections.map((s,i)=>opt(i,s.label+' · '+clock(s.offset),i===0)).join('')+'</select>'+
+  '<button id="nextSection" aria-label="Next lift or descent" class="circle">›</button></div>'
+}
 function lane(q,r,id,fraction){
- const t=trailOf(r),points=q.data,now=r.started+(r.stopped-r.started)*fraction
+ const points=q.data,now=r.started+(r.stopped-r.started)*fraction
+ const section=q.sections?.[q.sectionIndex]
+ const start=section?Math.max(0,section.first-1):0
+ const visible=section?points.slice(start,section.last+1):points
  const at=cursor(q,r,id==='A'?head:now-r.started,id==='A'&&head===range[1]),fresh=!!at,p=at?.p,active=at?.marker
  const turn=at?.turn
+ const pass=section?.part
+ const t=pass&&p?.phase==='Skiing'&&p.t>=pass.started&&p.t<=pass.stopped?trailOf(pass):trailOf(r)
  if(id==='A'&&turn&&turn.index!==selected)selectTurn(turn.index,false)
  const color=j=>{
-  const arc=q.turns[points[j].turn]
+  const arc=q.turns[points[start+j].turn]
   if(!arc||arc.sparse||q.score===null)return '#699eca'
   return Math.abs(arc.seconds-q.avg)<=.2*q.avg?mint:orange
  }
- strokeMap($('#map'+id),[{pts:points,color,width:3}],(c,xy)=>{
+ strokeMap($('#map'+id),[{pts:visible,color,width:3}],(c,xy)=>{
   if(fresh){
    drawSkier(c,xy(active))
   }
@@ -168,6 +232,13 @@ function lane(q,r,id,fraction){
 
 }
 function paint(){
+ if(report.sections?.length){
+  const i=Math.max(0,report.sections.findLastIndex(s=>s.offset<=head))
+  report.sectionIndex=i
+  $('#jump').selectedIndex=i
+  $('#backSection').disabled=i===0
+  $('#nextSection').disabled=i===report.sections.length-1
+ }
  const f=head/Math.max(1,current.stopped-current.started)
  lane(report,current,'A',f)
  if(other)lane(other.report,other.run,'B',f)
@@ -182,7 +253,7 @@ function play(){
  if(head>=range[1]-.01||head<range[0])head=range[0]
  let last=performance.now()
  $('#play').textContent='Pause'
- const controls=$('#play').parentElement
+ const controls=($('#jump')||$('#play')).parentElement
  if($('#liveA').getBoundingClientRect().bottom>document.querySelector('nav').getBoundingClientRect().top||controls.getBoundingClientRect().top<0){
   controls.scrollIntoView({block:'start',behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'instant':'smooth'})
  }
@@ -267,25 +338,37 @@ function profile(q,t){
  })
  return '<section class="card"><h2>Your turn speeds</h2><p>'+mph(mean(speeds))+' mph average across clear turns</p>'+(t?bands.join(''):'')+'<small>Middle half of your speeds, with at least four measured turns per section. These are observations only.</small></section>'
 }
+const sessions=new WeakMap()
+function dayOf(session){
+ if(!sessions.has(session))sessions.set(session,breakdown(session,trails))
+ return sessions.get(session)
+}
+function dayRow({session:r,parts,hasLift},scores){
+ const places=new Set(parts.map(p=>trailOf(p)?.resort).filter(Boolean))
+ const title=places.size===1?[...places][0]:'Ski day'
+ const count=parts.length?' · '+parts.length+(parts.length===1?' descent':' descents'):''
+ return row('run:'+runs.indexOf(r),hasLift?title+count:name(r),date(r)+' · '+clock(r.stopped-r.started)+(complete(r)?'':' · Incomplete'),hasLift||!complete(r)?'›':fmt(scores.get(r)))
+}
 function openRun(session,comparison=null,index=null){
- const parts=descents(session,trails)
+ const {parts,hasLift}=dayOf(session)
  index??=0
- const r=parts[index-1]||session
- const selector=parts.length?'<select id="descent" aria-label="View session or descent">'+opt(0,'Full session · '+clock(session.stopped-session.started),index===0)+parts.map((p,i)=>opt(i+1,'Descent '+(i+1)+' · '+clock(p.stopped-p.started),index===i+1)).join('')+'</select><small>Estimated from elevation. The full session includes lifts.</small>':''
+ const r=parts[index-1]||(hasLift?{...session,trailID:null}:session)
+ const selector=parts.length?'<select id="descent" aria-label="View session or descent">'+opt(0,'Full session · '+clock(session.stopped-session.started),index===0)+parts.map((p,i)=>opt(i+1,'Descent '+(i+1)+' · '+name(p)+' · '+clock(p.stopped-p.started),index===i+1)).join('')+'</select><small>Estimated from elevation. The full session includes lifts.</small>':''
  current=r;report=review(r);other=comparison?{run:comparison,report:review(comparison)}:null
  const q=report,t=trailOf(r),duration=r.stopped-r.started
+ q.sections=hasLift&&!index?replaySections(r).map(s=>({...s,part:parts[s.pass]})):[]
  selected=0;head=0;range=[0,duration];playbackSpeed=4
- const options=r.sample?[{...sample(t,4),goal:r.goal}]:q.eligible?runs.filter(x=>x.id!==r.id&&t&&x.trailID===t.id&&complete(x)):[]
+ const options=r.sample&&t?[{...sample(t,4),goal:r.goal}]:t&&q.eligible?comparisons(r,runs.flatMap(x=>dayOf(x).records)):[]
  const result=!q.eligible?'Partial recording. Import a complete ArcLine backup or scan this run again to recover missing points.':
    q.timeline.lift?'Select a descent to compare ski time against the target.':
    q.breaks?'GPS gaps prevent a continuous pace comparison.':
    (Math.round(q.timeline.ski)===r.goal?'Finished on target':clock(Math.abs(q.timeline.ski-r.goal))+(q.timeline.ski<r.goal?' under':' over')+' the target')+'. Compare only equivalent routes.'
- const comparisonUI=options.length?'<select id="compare" aria-label="Compare runs">'+opt('','Solo replay',!other)+options.map((x,i)=>opt(i,x.sample?'Compare shorter turns':date(x)+' · '+clock(x.stopped-x.started),other?.run.id===x.id)).join('')+'</select>':''
- show(selector+'<div class="row"><span class="eyebrow">'+date(r)+'</span>'+button('import','Import +')+'</div><h1>'+text(q.timeline.lift?'Ski session':name(r))+'</h1><p>'+(t?text(marker(t)+' · '+t.resort):'GPS track')+'</p>'+
+ const comparisonUI=options.length?'<select id="compare" aria-label="Compare runs">'+opt('',other?'Solo replay':'Compare runs…',!other)+options.map((x,i)=>opt(i,x.sample?'Compare shorter turns':date(x)+' · '+clock(x.stopped-x.started),other?.run.id===x.id&&other.run.started===x.started)).join('')+'</select>':''
+ show(selector+'<div class="row"><span class="eyebrow">'+date(r)+'</span>'+button('import','Import +')+'</div><h1>'+text(hasLift&&!index?'Your ski day':name(r))+'</h1><p>'+(t?text(marker(t)+' · '+t.resort):'GPS track')+'</p>'+
  '<section class="card">'+stats(['Turns',q.turns.length],['Duration',clock(duration)],['Distance',miles(q.meters),'mi'])+sessionStats(q)+
- '<div class="row" id="clip"></div><div class="row"><button id="play" class="primary" data-action="play">Play</button><input aria-label="Replay position" type="range" id="progress" min="0" step="any" max="'+duration+'" value="0"><button id="rate" data-action="rate">4×</button></div>'+
+ comparisonUI+jumpMenu(q.sections)+'<div class="row" id="clip"></div><div class="row"><button id="play" class="primary" data-action="play">Play</button><input aria-label="Replay position" type="range" id="progress" min="0" step="any" max="'+duration+'" value="0"><button id="rate" data-action="rate">4×</button></div>'+
  (other?'<div class="split"><b>A · This run</b><b>B · Comparison</b>'+laneHTML('A')+laneHTML('B')+'</div><small>Aligned by elapsed percentage. Each run has its own clock.</small>'+stats(['Rhythm A / B',fmt(q.score)+' / '+fmt(other.report.score)],['Turns A / B',q.turns.length+' / '+other.report.turns.length],['Avg. s A / B',fmt(q.avg,1)+' / '+fmt(other.report.avg,1)]):laneHTML('A'))+
- '<small><span class="accent">● On rhythm</span> &nbsp; <span class="warn">● Varied</span> &nbsp; <span class="blue">● Unscored</span></small><details><summary>How to read the replay</summary><p>Mint marks turns within 20% of average time. Pitch is from mapped terrain. Pace compares distance along this recording with an even target. Finish pace projects the average so far.'+(q.breaks?' GPS gaps are left blank.':'')+'</p></details>'+comparisonUI+'</section>'+
+ '<small><span class="accent">● On rhythm</span> &nbsp; <span class="warn">● Varied</span> &nbsp; <span class="blue">● Unscored</span></small><details><summary>How to read the replay</summary><p>Mint marks turns within 20% of average time. Pitch is from mapped terrain. Pace compares distance along this recording with an even target. Finish pace projects the average so far.'+(q.breaks?' GPS gaps are left blank.':'')+'</p></details></section>'+
  '<details class="card"><summary>My replay marker</summary><p>Choose a photo to keep on this device.</p><input id="avatar" type="file" accept="image/*"><button id="clearAvatar">Use skier icon</button></details>'+profile(q,t)+
  '<section class="card"><h2>Turn coaching</h2>'+coach(q)+'</section>'+compareTempo(q)+
  (q.turns.length?'<section class="card"><div class="row"><button id="prev" data-action="prev" class="circle" aria-label="Previous turn">‹</button><h2 id="which"></h2><button id="next" data-action="next" class="circle" aria-label="Next turn">›</button></div><canvas id="detail" aria-label="Selected turn highlighted"></canvas><input id="turn" aria-label="Turn number" type="range" min="0" value="0" max="'+(q.turns.length-1)+'"><div id="metrics" class="stack"></div></section>':'<p>No clear turns. GPS may have been too sparse.</p>')+
@@ -293,6 +376,11 @@ function openRun(session,comparison=null,index=null){
  $('#avatar').onchange=e=>savePhoto(e.target.files[0])
  $('#clearAvatar').onclick=()=>{try{localStorage.removeItem('arcline-avatar')}catch{}face.removeAttribute('src');$('#avatar').value='';draw()}
  $('#progress').oninput=e=>{pause();head=+e.target.value;resetClip();paint()}
+ if($('#jump')){
+  $('#jump').onchange=e=>jumpTo(+e.target.value)
+  $('#backSection').onclick=()=>jumpTo(q.sectionIndex-1)
+  $('#nextSection').onclick=()=>jumpTo(q.sectionIndex+1)
+ }
  if($('#descent'))$('#descent').onchange=e=>openRun(session,null,+e.target.value)
  if($('#compare'))$('#compare').onchange=e=>openRun(session,e.target.value===''?null:options[+e.target.value],index)
  if($('#turn'))$('#turn').oninput=e=>selectTurn(+e.target.value)
@@ -354,15 +442,18 @@ function browse(){
 function historyView(){
  const years=[...new Set(runs.map(season))].sort((a,b)=>b-a)
  if(!years.includes(+year))year=years[0]
- const all=runs.filter(r=>season(r)===+year)
- if(!all.some(r=>r.trailID===filter))filter=''
- const entries=all.filter(r=>!filter||r.trailID===filter),reports=entries.map(review)
+ const days=runs.filter(r=>season(r)===+year).map(dayOf),all=days.flatMap(d=>d.records)
+ const ids=new Set(all.map(r=>r.trailID)),mapped=trails.filter(t=>ids.has(t.id))
+ if(!ids.has(filter))filter=''
+ const shown=days.filter(d=>!filter||d.records.some(r=>r.trailID===filter))
+ const entries=all.filter(r=>!filter||r.trailID===filter).sort((a,b)=>b.started-a.started),reports=entries.map(review)
+ const byRun=new Map(entries.map((r,i)=>[r,reports[i].score]))
  const rated=reports.filter(r=>r.score!=null),scores=rated.map(r=>r.score),sym=reports.map(r=>r.symmetry).filter(Number.isFinite)
  show('<div class="eyebrow">July to June · Eastern time</div><h1>Your season</h1>'+
- (runs.length?'<div class="row"><select id="year" aria-label="Season">'+years.map(y=>opt(y,y+'–'+(y+1),y===+year)).join('')+'</select><select id="filter" aria-label="Trail">'+opt('','All trails',!filter)+trails.filter(t=>all.some(r=>r.trailID===t.id)).map(t=>opt(t.id,t.name+' · '+t.resort,t.id===filter)).join('')+'</select></div>'+
- '<section class="card"><h2>Season bests</h2>'+stats(['Rhythm',scores.length?Math.max(...scores):'—','/100'],['Symmetry',sym.length?Math.max(...sym):'—','%'],['Longest',miles(Math.max(0,...reports.filter(q=>q.eligible).map(q=>q.meters))),'mi'])+
+ (runs.length?'<div class="row"><select id="year" aria-label="Season">'+years.map(y=>opt(y,y+'–'+(y+1),y===+year)).join('')+'</select><select id="filter" aria-label="Trail">'+opt('','All trails',!filter)+mapped.map(t=>opt(t.id,mapped.some(x=>x.name===t.name&&x.id!==t.id)?t.name+' · '+t.resort:t.name,t.id===filter)).join('')+'</select></div>'+
+ '<section class="card"><h2>Season bests</h2><small>'+entries.length+(entries.length===1?' run':' runs')+' · Lift rides excluded</small>'+stats(['Rhythm',scores.length?Math.max(...scores):'—','/100'],['Symmetry',sym.length?Math.max(...sym):'—','%'],['Longest',miles(Math.max(0,...reports.filter(q=>q.eligible).map(q=>q.meters))),'mi'])+
  (rated.length>1?'<canvas class="profile" id="trend" aria-label="Rhythm over time"></canvas><small>'+fmt(scores.at(-1))+' → '+fmt(scores[0])+' rhythm points from first to latest scored run</small>':'<small>Two scored runs unlock your rhythm trend.</small>')+'</section>'+
- '<div class="list">'+entries.map((r,i)=>row('run:'+runs.indexOf(r),name(r),date(r)+' · '+clock(r.stopped-r.started),fmt(reports[i].score))).join('')+'</div>'+button('backup','Save a private backup'):'<section class="card"><h2>Start with one descent</h2><p>Import a saved run to track timing, symmetry and distance here. Sample runs stay separate.</p></section>')+
+ '<div class="list">'+shown.map(day=>dayRow(day,byRun)).join('')+'</div>'+button('backup','Save a private backup'):'<section class="card"><h2>Start with one descent</h2><p>Import a saved run to track timing, symmetry and distance here. Sample runs stay separate.</p></section>')+
  button('import','Import a run or backup','primary')+button('scan','Scan watch replay')+'<small>Stored only in this browser or Home Screen app. Back up before clearing data, removing the app or switching browsers.</small>','season')
  if($('#year'))$('#year').onchange=e=>{year=+e.target.value;filter='';historyView()}
  if($('#filter'))$('#filter').onchange=e=>{filter=e.target.value;historyView()}
@@ -374,8 +465,8 @@ function popup(html){
  if(!dialog.open)dialog.showModal()
 }
 function guide(){
- const title='<h3>Scan a saved run</h3><p>Stop and save on your watch. Before leaving the summary or starting another run, tap “Tap to scan GPS + HR.” Keep the codes private. Scan them here until the run opens.</p>'+button('scan','Scan watch replay','primary')
- popup(title+'<h3>Add to your iPhone</h3><p>Open this page in Safari. Choose Share → Add to Home Screen → Open as Web App. Open it once while online before leaving for the mountain.</p><h3>Import without a scan</h3><ol><li>On your watch record one descent, stop and save. Sync with Garmin Connect.</li><li>In Safari open the activity on <a href="https://connect.garmin.com/modern/activities" target="_blank" rel="noopener">Garmin Connect</a>. Use the gear menu and Export Original or Export to GPX. Request the desktop website if needed.</li><li>Open this app and choose Import. Select the downloaded ZIP, FIT, GPX, TCX or ArcLine backup in Files.</li></ol><p>Original FIT preserves the most sensor data. GPS estimates path change, not ski-edge angle. This web app reviews saved runs and has no live Bluetooth connection.</p><h3>Privacy</h3><p>Files and camera frames are processed here. No tracks, pulse data or photos are uploaded. GitHub Pages serves the app files. A replay photo stays on this device and is excluded from backups. Use Season to save a private backup. It contains unencrypted location and pulse data.</p>'+button('update','Check for updates'))
+ const title='<h3>Scan a saved run</h3><p>Press the top watch button to save. If “Tap to scan GPS + HR” appears, tap it before starting a new recording. For a longer day, import the Garmin activity below. Keep the codes private. Scan them here until the run opens.</p>'+button('scan','Scan watch replay','primary')
+ popup('<h3>Automatic sync</h3><p>One-time private setup. When your watch and phone have internet, the app can fetch saved or live data while it is open.</p>'+button('syncPair','Set up private sync')+title+'<h3>Add to your iPhone</h3><p>Open this page in Safari. Choose Share → Add to Home Screen → Open as Web App. Open it once while online before leaving for the mountain.</p><h3>Import without a scan</h3><ol><li>Tap Start once on the watch. Keep recording through lift rides. Press the top button to save when you finish, then sync with Garmin Connect.</li><li>In Safari open the activity on <a href="https://connect.garmin.com/modern/activities" target="_blank" rel="noopener">Garmin Connect</a>. Use the gear menu and Export Original or Export to GPX. Request the desktop website if needed.</li><li>Open this app and choose Import. Select the downloaded ZIP, FIT, GPX, TCX or ArcLine backup in Files.</li></ol><p>Original FIT preserves the most sensor data. GPS estimates path change, not ski-edge angle. This web app has no direct Bluetooth connection. Automatic sync needs internet and an explicitly paired watch.</p><h3>Privacy</h3><p>Files and camera frames are processed here. When private automatic sync is enabled, the watch transmits encrypted GPS and heart-rate packets through Garmin Connect to a private Cloudflare relay. The encryption key is provisioned locally during setup; the relay does not receive it. The relay is a temporary inbox, not a backup; packets are removed after durable phone save or expire after 48 hours. Files and photos are not uploaded by the Replay app. GitHub Pages serves the app files. A replay photo stays on this device and is excluded from backups. Use Season to save a private backup. It contains unencrypted location and pulse data.</p>'+button('update','Check for updates'))
 }
 function database(){
  return new Promise((resolve,reject)=>{
@@ -384,7 +475,7 @@ function database(){
   op.onsuccess=()=>resolve(op.result);op.onerror=()=>reject(op.error)
  })
 }
-async function save(batch){
+async function save(batch,quiet=false){
  if(!db)throw Error('Device storage unavailable. Open in Safari with storage enabled.')
  for(const r of batch){
   if(!trailOf(r))r.trailID=match(trails,r.data)?.id||null
@@ -404,10 +495,11 @@ async function save(batch){
   }
  })
  runs=await readRuns()
+ if(quiet)return changed
  openRun(runs.find(x=>x.id===changed.first)||runs[0])
  const {added,repaired,conflicts}=changed
  const summary=[]
- if(added)summary.push('Saved on this device · '+added+' new run'+(added>1?'s':''))
+ if(added)summary.push('Saved on this device · '+added+' new recording'+(added>1?'s':''))
  if(repaired)summary.push('Recovered '+repaired+' partial run'+(repaired>1?'s':''))
  if(conflicts)summary.push('Conflicting data skipped. Keep the original file.')
  notice(summary.join(' · ')||'Already saved. No duplicate added.')
@@ -476,11 +568,11 @@ dialog.onclose=()=>{stopCamera?.();stopCamera=null;finishUpdate()}
 document.onvisibilitychange=()=>{if(document.hidden){pause();if(stopCamera)dialog.close()}}
 window.onresize=()=>draw()
 const actions={
- home,trails:browse,season:historyView,guide,close:()=>dialog.close(),backup,scan,play,
+ home,trails:browse,season:historyView,history:historyView,syncPair:privatePairDialog,syncPairSave:privateSavePair,syncLive:liveSyncView,guide,close:()=>dialog.close(),backup,scan,play,
  import:()=>{dialog.close();$('#file').click()},
  sample:()=>openRun({...sample(trails.find(t=>t.resort==='Bear Creek'&&t.name==='Broadway')),goal}),
  closeSample:home,prev:()=>selectTurn(selected-1),next:()=>selectTurn(selected+1),
- rate:()=>{playbackSpeed=playbackSpeed>=16?1:playbackSpeed*2;$('#rate').textContent=playbackSpeed+'×'},
+ rate:()=>{playbackSpeed=playbackSpeed>=(report.sections?.length?64:16)?1:playbackSpeed*2;$('#rate').textContent=playbackSpeed+'×'},
  best:()=>replayClip(report.best,'Steadiest'),steady:()=>replayClip(report.pair.steady,'Longer'),quick:()=>replayClip(report.pair.quick,'Quicker'),
  full:()=>{pause();head=0;resetClip();paint()},
  in:()=>{z=Math.min(16,z*1.7);draw()},out:()=>{z=Math.max(1,z/1.7);pan=pan.map(a=>a/1.7);if(z===1)pan=[0,0];draw()},fit:()=>{z=1;pan=[0,0];draw()},
@@ -513,7 +605,7 @@ async function boot(){
     check()
    }
    reg.onupdatefound=watch;watch()
-   navigator.serviceWorker.ready.then(()=>$('#status').textContent='Offline ready · Web 1.3.0')
+   navigator.serviceWorker.ready.then(()=>$('#status').textContent='Offline ready · Web 1.5.0')
    let checked=Date.now()
    const refresh=()=>{
     checked=Date.now()
@@ -530,6 +622,7 @@ async function boot(){
   const res=await fetch('./trails.json');trails=(await res.json()).map(prepare)
   try{db=await database();runs=await readRuns()}catch{db=null}
   home()
+  if(db)await privateBoot();
   if(!db)notice('Local storage unavailable. Use Safari with storage enabled to save activities.')
  }catch{notice('Open ArcLine online once to load mountain data.');app.innerHTML=button('retry','Retry');actions.retry=()=>location.reload()}
 }

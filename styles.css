@@ -64,3 +64,5 @@ video{background:black;aspect-ratio:1;object-fit:cover;border-radius:18px}
 #mapA,#mapB{height:clamp(200px,32dvh,310px)}
 #descent{width:100%;min-height:50px;background:var(--card);color:var(--mint);font-weight:650}
 #clip+.row{scroll-margin-top:calc(14px + env(safe-area-inset-top))}
+
+.sync-state:empty{display:none}.sync-state{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:6px 18px;color:#acc9d6;font-size:.8rem;background:#0b2130}.sync-state button{font-size:.82rem;padding:.35rem;color:#72f7cf}
