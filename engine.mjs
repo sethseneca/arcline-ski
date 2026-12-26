@@ -101,7 +101,7 @@ export function review(run){
  const clear=turns.filter(x=>!x.sparse),avg=mean(clear.map(x=>x.seconds))
  const side=d=>clear.filter(x=>x.angle*d>0).map(x=>x.seconds)
  const left=side(-1),right=side(1),l=mean(left),r=mean(right)
- const eligible=!run.interrupted&&(run.expectedSamples==null||run.expectedSamples===data.length)
+ const eligible=complete(run)
  const symmetry=eligible&&left.length>=2&&right.length>=2?Math.round(100*Math.min(l,r)/Math.max(l,r)):null
  const score=eligible&&clear.length>=4?rhythm(clear):null
  let best=null
@@ -124,6 +124,50 @@ export function sample(t,cadence=6){
    alt:a.alt+(b.alt-a.alt)*q,speed:8+1.5*Math.abs(Math.cos(phase)),course:(360+(Math.atan2(x,y)+Math.atan(10*Math.PI/(8*cadence)*Math.cos(phase)))/rad)%360,hr:126+Math.trunc(10*Math.sin(phase/4))})
  }
  return {id:'sample',sample:true,started:0,stopped:data.at(-1).t,trailID:t.id,data,goal:300}
+}
+export function complete(run){
+ return !run.interrupted&&(run.expectedSamples==null||run.expectedSamples===run.data.length)
+}
+// A partial transfer can be missing the first packet, which changes its
+// coordinate-based key. Require exact overlap of every saved measurement.
+function includesTrack(full,part){
+ if(full.started!==part.started||full.stopped<part.stopped||part.data.length>full.data.length)return false
+ if(part.expectedSamples!=null&&part.expectedSamples!==full.data.length)return false
+ let i=0
+ return part.data.every(p=>{
+  while(i<full.data.length&&full.data[i].t<p.t)i++
+  const q=full.data[i]
+  return q&&Object.keys(p).every(k=>p[k]===q[k])
+ })
+}
+export function restoreRuns(saved,batch){
+ const runs=new Map(saved.map(r=>[r.id,r])),groups=new Map(),writes=new Map(),remove=new Set()
+ function group(r){
+  if(!groups.has(r.started))groups.set(r.started,new Set())
+  return groups.get(r.started)
+ }
+ saved.forEach(r=>group(r).add(r.id))
+ let first=batch[0].id,repaired=0,added=0,conflicts=0
+ for(const r of batch){
+  const ids=group(r),prior=runs.get(r.id)
+  const matches=Array.from(ids,id=>runs.get(id)).filter(x=>complete(r)?
+    !complete(x)&&includesTrack(r,x):complete(x)&&includesTrack(x,r))
+  if(matches.length===1&&(!prior||prior===matches[0])){
+   const old=matches[0]
+   if(!complete(r)){if(first===r.id)first=old.id;continue}
+   if(first===old.id)first=r.id
+   if(old.id!==r.id){
+    runs.delete(old.id);ids.delete(old.id);writes.delete(old.id)
+    remove.add(old.id)
+   }
+   const fixed={...r,goal:old.goal,trailID:old.trailID??r.trailID}
+   runs.set(r.id,fixed);ids.add(r.id);writes.set(r.id,fixed)
+   repaired++
+  }else if(!prior){
+   runs.set(r.id,r);ids.add(r.id);writes.set(r.id,r);added++
+  }else if(!complete(prior)&&complete(r))conflicts++
+ }
+ return {first,added,repaired,conflicts,writes:[...writes.values()],remove:[...remove]}
 }
 export function normalize(x){
  check(Array.isArray(x.data)&&x.data.length>=2&&x.data.length<=86401,'Select a single run with at least two timed GPS points.')

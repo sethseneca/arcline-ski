@@ -1,4 +1,4 @@
-import {prepare,match,pitch,review,cursor,sample,parseFile,Frames,normalize,mean,vector} from './engine.mjs'
+import {prepare,match,pitch,review,cursor,sample,parseFile,Frames,complete,restoreRuns,mean,vector} from './engine.mjs'
 import {readQR} from './codecs.mjs'
 const $=s=>document.querySelector(s), app=$('#app'),dialog=$('#dialog')
 const mint='#72f7cf',orange='#ffb266',blue='#80cafa'
@@ -16,6 +16,10 @@ const marker=t=>levels[t.level]?.[0]||'Unrated'
 const season=r=>{const [m,,y]=new Date(r.started*1000).toLocaleDateString('en-US',{timeZone:'America/New_York'}).split('/').map(Number);return y-(m<7?1:0)}
 const notice=s=>{$('#notice').textContent=s;if(s)window.scrollTo(0,0)}
 let trails=[],runs=[],db,current,report,other,chosen,draw=()=>{},stopCamera,frame,selected=0,view='home',resort='Bear Creek',level='',query='',year='',filter='',goal=300
+let pendingImports=0,reloadPending=false
+function finishUpdate(){
+ if(reloadPending&&!pendingImports&&!stopCamera)location.reload()
+}
 const trailOf=r=>trails.find(t=>t.id===r.trailID)
 const name=r=>trailOf(r)?.name||'Unmatched run'
 try{
@@ -180,7 +184,10 @@ function openRun(r,comparison=null){
  current=r;report=review(r);other=comparison?{run:comparison,report:review(comparison)}:null
  const q=report,t=trailOf(r),duration=r.stopped-r.started
  selected=0;head=0;range=[0,duration];playbackSpeed=4
- const options=r.sample?[{...sample(t,4),goal:r.goal}]:runs.filter(x=>x.id!==r.id&&t&&x.trailID===t.id)
+ const options=r.sample?[{...sample(t,4),goal:r.goal}]:q.eligible?runs.filter(x=>x.id!==r.id&&t&&x.trailID===t.id&&complete(x)):[]
+ const result=!q.eligible?'Partial recording. Import a complete ArcLine backup or scan this run again to recover missing points.':
+   q.breaks?'GPS gaps prevent a continuous pace comparison.':
+   (Math.round(duration)===r.goal?'Finished on target':clock(Math.abs(duration-r.goal))+(duration<r.goal?' under':' over')+' the target')+'. Compare only equivalent routes.'
  const comparisonUI=options.length?'<select id="compare" aria-label="Compare runs">'+opt('','Solo replay',!other)+options.map((x,i)=>opt(i,x.sample?'Compare shorter turns':date(x)+' · '+clock(x.stopped-x.started),other?.run.id===x.id)).join('')+'</select>':''
  show('<div class="row"><span class="eyebrow">'+date(r)+'</span>'+button('import','Import +')+'</div><h1>'+text(name(r))+'</h1><p>'+(t?text(marker(t)+' · '+t.resort):'GPS track')+'</p>'+
  '<section class="card">'+stats(['Turns',q.turns.length],['Duration',clock(duration)],['Distance',miles(q.meters),'mi'])+
@@ -189,7 +196,7 @@ function openRun(r,comparison=null){
  '<small><span class="accent">● On rhythm</span> &nbsp; <span class="warn">● Varied</span> &nbsp; <span class="blue">● Unscored</span></small><small>Mint marks turns within 20% of average time. Pitch is from mapped terrain. Pace compares distance along this recording with an even target. Finish pace projects the average so far.'+(q.breaks?' GPS gaps are left blank.':'')+'</small>'+comparisonUI+'</section>'+
  '<section class="card"><h2>Turn coaching</h2>'+coach(q)+'</section>'+
  (q.turns.length?'<section class="card"><div class="row"><button id="prev" data-action="prev" class="circle" aria-label="Previous turn">‹</button><h2 id="which"></h2><button id="next" data-action="next" class="circle" aria-label="Next turn">›</button></div><canvas id="detail" aria-label="Selected turn highlighted"></canvas><input id="turn" aria-label="Turn number" type="range" min="0" value="0" max="'+(q.turns.length-1)+'"><div id="metrics" class="stack"></div></section>':'<p>No clear turns. GPS may have been too sparse.</p>')+
- '<section class="card">'+stats(['Top speed',mph(q.peak),'mph'],['Mean pulse',fmt(q.pulse),'bpm'],['Time goal',clock(r.goal)])+'<small>'+(Math.round(duration)===r.goal?'Finished on target':clock(Math.abs(duration-r.goal))+(duration<r.goal?' under':' over')+' the target')+'. Compare only equivalent routes.</small></section>'+button('scan','Scan watch replay')+(r.sample?button('closeSample','Close sample','link'):''))
+ '<section class="card">'+stats(['Top speed',mph(q.peak),'mph'],['Mean pulse',fmt(q.pulse),'bpm'],['Time goal',clock(r.goal)])+'<small>'+result+'</small></section>'+button('scan','Scan watch replay')+(r.sample?button('closeSample','Close sample','link'):''))
  $('#progress').oninput=e=>{pause();head=+e.target.value;range=[0,duration];paint()}
  if($('#compare'))$('#compare').onchange=e=>openRun(r,e.target.value===''?null:options[+e.target.value])
  if($('#turn'))$('#turn').oninput=e=>selectTurn(+e.target.value)
@@ -271,7 +278,8 @@ function popup(html){
  if(!dialog.open)dialog.showModal()
 }
 function guide(){
- popup('<h3>Add to your iPhone</h3><p>Open this page in Safari. Choose Share → Add to Home Screen → Open as Web App. Open it once while online before leaving for the mountain.</p><h3>Bring in a run</h3><ol><li>On your watch record one descent, stop and save. Sync with Garmin Connect.</li><li>In Safari open the activity on <a href="https://connect.garmin.com/modern/activities" target="_blank" rel="noopener">Garmin Connect</a>. Use the gear menu and Export Original or Export to GPX. Request the desktop website if needed.</li><li>Open this app and choose Import. Select the downloaded ZIP, FIT, GPX, TCX or ArcLine backup in Files.</li></ol><p>Original FIT preserves the most sensor data. GPS estimates path change, not ski-edge angle. This web app reviews saved runs and has no live Bluetooth connection.</p><h3>Privacy</h3><p>Files and camera frames are processed here. No tracks, pulse data or photos are uploaded. GitHub Pages serves the app files. Use Season to save a private backup. It contains unencrypted location and pulse data.</p>'+button('update','Check for updates'))
+ const title='<h3>Scan a saved run</h3><p>Stop and save on your watch. Before leaving the summary or starting another run, tap “Tap to scan GPS + HR.” Keep the codes private. Scan them here until the run opens.</p>'+button('scan','Scan watch replay','primary')
+ popup(title+'<h3>Add to your iPhone</h3><p>Open this page in Safari. Choose Share → Add to Home Screen → Open as Web App. Open it once while online before leaving for the mountain.</p><h3>Import without a scan</h3><ol><li>On your watch record one descent, stop and save. Sync with Garmin Connect.</li><li>In Safari open the activity on <a href="https://connect.garmin.com/modern/activities" target="_blank" rel="noopener">Garmin Connect</a>. Use the gear menu and Export Original or Export to GPX. Request the desktop website if needed.</li><li>Open this app and choose Import. Select the downloaded ZIP, FIT, GPX, TCX or ArcLine backup in Files.</li></ol><p>Original FIT preserves the most sensor data. GPS estimates path change, not ski-edge angle. This web app reviews saved runs and has no live Bluetooth connection.</p><h3>Privacy</h3><p>Files and camera frames are processed here. No tracks, pulse data or photos are uploaded. GitHub Pages serves the app files. Use Season to save a private backup. It contains unencrypted location and pulse data.</p>'+button('update','Check for updates'))
 }
 function database(){
  return new Promise((resolve,reject)=>{
@@ -282,19 +290,31 @@ function database(){
 }
 async function save(batch){
  if(!db)throw Error('Device storage unavailable. Open in Safari with storage enabled.')
- const fresh=batch.filter(r=>!runs.some(x=>x.id===r.id))
- for(const r of fresh){
+ for(const r of batch){
   if(!trailOf(r))r.trailID=match(trails,r.data)?.id||null
   if(!r.goal)r.goal=goal
  }
- await new Promise((resolve,reject)=>{
+ // Read and write together so an older open tab cannot undo a repaired run.
+ const changed=await new Promise((resolve,reject)=>{
   const tx=db.transaction('runs','readwrite')
-  tx.oncomplete=resolve;tx.onabort=()=>reject(Error('Storage full or unavailable. Keep your original file.'))
-  fresh.forEach(r=>tx.objectStore('runs').put(r))
+  const store=tx.objectStore('runs'),request=store.getAll()
+  let plan
+  tx.oncomplete=()=>resolve(plan)
+  tx.onabort=()=>reject(Error('Storage full or unavailable. Keep your original file.'))
+  request.onsuccess=()=>{
+   plan=restoreRuns(request.result,batch)
+   for(const id of plan.remove)store.delete(id)
+   for(const run of plan.writes)store.put(run)
+  }
  })
  runs=await readRuns()
- openRun(runs.find(x=>x.id===batch[0].id))
- notice(fresh.length?'Saved on this device · '+fresh.length+' new run'+(fresh.length>1?'s':''):'Already saved. No duplicate added.')
+ openRun(runs.find(x=>x.id===changed.first)||runs[0])
+ const {added,repaired,conflicts}=changed
+ const summary=[]
+ if(added)summary.push('Saved on this device · '+added+' new run'+(added>1?'s':''))
+ if(repaired)summary.push('Recovered '+repaired+' partial run'+(repaired>1?'s':''))
+ if(conflicts)summary.push('Conflicting data skipped. Keep the original file.')
+ notice(summary.join(' · ')||'Already saved. No duplicate added.')
 }
 function readRuns(){
  return new Promise((resolve,reject)=>{
@@ -304,16 +324,18 @@ function readRuns(){
 }
 $('#file').onchange=async e=>{
  const files=Array.from(e.target.files);e.target.value='';if(!files.length)return
+ pendingImports++
  try{
   notice('Reading files on this device…')
   const batch=[]
   if(files.reduce((a,b)=>a+b.size,0)>64*1024*1024)throw Error('Select up to 64 MB at a time.')
   for(const file of files){
    const imported=await parseFile(file.name,await file.arrayBuffer())
-   for(const r of imported){if(!/\.json$/i.test(file.name))r.goal=goal;if(!batch.some(x=>x.id===r.id))batch.push(r)}
+   for(const r of imported){if(!/\.json$/i.test(file.name))r.goal=goal;batch.push(r)}
   }
   await save(batch)
  }catch(e){notice('Could not import. Choose one recorded activity with timed GPS or a valid ArcLine backup. '+String(e.message).slice(0,105))}
+ finally{pendingImports--;finishUpdate()}
 }
 function backup(){
  const blob=new Blob([JSON.stringify({format:'ArcLineWeb/1',runs})],{type:'application/json'})
@@ -341,7 +363,12 @@ async function scan(){
     if(qr)try{
      const result=frames.add(qr.binaryData)
      if(result)status.textContent=result.received+' / '+result.count+' frames received'
-     if(result?.run){result.run.goal=goal;dialog.close();await save([result.run]);return}
+     if(result?.run){
+      pendingImports++
+      try{result.run.goal=goal;dialog.close();await save([result.run])}
+      finally{pendingImports--;finishUpdate()}
+      return
+     }
     }catch(err){dialog.close();notice('Scan incomplete. Keep the original and import its FIT file.');return}
    }
    timer=setTimeout(tick,70)
@@ -349,7 +376,7 @@ async function scan(){
   tick()
  }catch(e){stopCamera();if($('#read'))$('#read').textContent='Camera unavailable. Allow camera access or import a file instead.'}
 }
-dialog.onclose=()=>{stopCamera?.();stopCamera=null}
+dialog.onclose=()=>{stopCamera?.();stopCamera=null;finishUpdate()}
 document.onvisibilitychange=()=>{if(document.hidden){pause();if(stopCamera)dialog.close()}}
 window.onresize=()=>draw()
 const actions={
@@ -361,19 +388,45 @@ const actions={
  best:()=>{pause();const b=report.best;selectTurn(b.start);range=[head,report.data[report.turns[b.end].b].t-current.started];playbackSpeed=1;$('#rate').textContent='1×';window.scrollTo(0,0);play()},
  in:()=>{z=Math.min(16,z*1.7);draw()},out:()=>{z=Math.max(1,z/1.7);pan=pan.map(a=>a/1.7);if(z===1)pan=[0,0];draw()},fit:()=>{z=1;pan=[0,0];draw()},
  pick:i=>{chosen=trails[i];pan=[0,0];z=1;draw();window.scrollTo(0,0)},run:i=>openRun(runs[i]),
- update:async()=>{dialog.close();try{const reg=await navigator.serviceWorker.getRegistration();await reg.update();notice(reg.installing||reg.waiting?'An update is being prepared.':'You have the current release.')}catch{notice('Connect to the internet to check for updates.')}},
+ update:async()=>{dialog.close();try{
+  const reg=await navigator.serviceWorker.getRegistration()
+  if(!reg?.waiting)await reg.update()
+  notice(reg.waiting?'Update ready. Tap Reload ArcLine above.':reg.installing?'Downloading the update…':'You have the current release.')
+ }catch{notice('Could not check for updates. Reconnect and try again.')}},
  refresh:()=>navigator.serviceWorker.getRegistration().then(r=>r.waiting?.postMessage('activate'))
 }
 document.addEventListener('click',e=>{const key=e.target.closest('[data-action]')?.dataset.action;if(key){const [a,i]=key.split(':');actions[a]?.(+i)}})
 async function boot(){
  if('serviceWorker' in navigator){
   let controlled=!!navigator.serviceWorker.controller
-  navigator.serviceWorker.oncontrollerchange=()=>{if(controlled)location.reload();else controlled=true}
+  navigator.serviceWorker.oncontrollerchange=()=>{if(controlled){reloadPending=true;finishUpdate()}else controlled=true}
   navigator.serviceWorker.register('./sw.js',{updateViaCache:'none'}).then(reg=>{
-   const check=()=>{if(reg.waiting&&navigator.serviceWorker.controller)$('#updates').innerHTML=button('refresh','Update available · Reload ArcLine','wide')}
-   check();reg.onupdatefound=()=>{if(reg.installing)reg.installing.onstatechange=check}
-   navigator.serviceWorker.ready.then(()=>$('#status').textContent='Offline ready · Web 1.1.0')
-   window.addEventListener('online',()=>reg.update().catch(()=>{}))
+   const check=()=>{
+    if(reg.waiting&&navigator.serviceWorker.controller){
+     $('#updates').innerHTML=button('refresh','Update available · Reload ArcLine','wide')
+     if($('#notice').textContent==='Downloading the update…')notice('')
+    }
+   }
+   const watch=()=>{
+    const worker=reg.installing
+    if(worker)worker.onstatechange=()=>{
+     if(worker.state==='redundant'&&!reg.waiting&&$('#notice').textContent==='Downloading the update…')notice('Update interrupted. Your saved version is still available.')
+     check()
+    }
+    check()
+   }
+   reg.onupdatefound=watch;watch()
+   navigator.serviceWorker.ready.then(()=>$('#status').textContent='Offline ready · Web 1.1.1')
+   let checked=Date.now()
+   const refresh=()=>{
+    checked=Date.now()
+    if(!reg.installing&&!reg.waiting)reg.update().catch(()=>{})
+    check()
+   }
+   window.addEventListener('online',refresh)
+   document.addEventListener('visibilitychange',()=>{
+    if(!document.hidden&&Date.now()-checked>3600000)refresh()
+   })
   }).catch(()=>$('#status').textContent='Offline cache unavailable')
  }
  try{
