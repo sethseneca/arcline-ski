@@ -210,3 +210,28 @@ export class Frames {
   return {received,count,run}
  }
 }
+
+// Evaluate the replay once for both the moving marker and its turn readout.
+// Positions between fixes are visual interpolation. Never bridge missing GPS.
+export function cursor(q,r,elapsed,endOfClip=false){
+ const pts=q.data,now=r.started+elapsed
+ let lo=0,hi=pts.length
+ while(lo<hi){const k=(hi+lo)>>1;if(pts[k].t<=now)lo=k+1;else hi=k}
+ const i=lo-1,p=pts[i],next=pts[i+1]
+ if(!p||now-p.t>=3.5||(next?.gap&&now-p.t>=1.5))return null
+ const f=next&&!next.gap?(now-p.t)/(next.t-p.t):0
+ const blend=k=>f?p[k]+f*(next[k]-p[k]):p[k]
+ const marker={lat:blend('lat'),lon:blend('lon')}
+ const meters=blend('meters')
+ // The boundary fix closes one turn and also starts the next. Hold the
+ // closing turn only when the player stops at a highlight endpoint.
+ const closing=i>0&&now===p.t&&q.turns[pts[i-1].turn]?.b===i?q.turns[pts[i-1].turn]:null
+ const turn=endOfClip&&closing?closing:q.turns[p.turn]??closing
+ let pace=null
+ if(q.eligible&&!q.breaks&&q.meters>=40&&r.goal>0){
+  const fraction=Math.min(1,meters/q.meters),lead=fraction*r.goal-elapsed
+  const finish=elapsed>=6&&meters>=30&&meters>elapsed?elapsed/fraction:null
+  pace={fraction,lead,finish,remaining:Math.max(0,q.meters-meters)}
+ }
+ return {marker,p,turn,pace}
+}

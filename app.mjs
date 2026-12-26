@@ -1,4 +1,4 @@
-import {prepare,match,pitch,review,sample,parseFile,Frames,normalize,mean,vector} from './engine.mjs'
+import {prepare,match,pitch,review,cursor,sample,parseFile,Frames,normalize,mean,vector} from './engine.mjs'
 import {readQR} from './codecs.mjs'
 const $=s=>document.querySelector(s), app=$('#app'),dialog=$('#dialog')
 const mint='#72f7cf',orange='#ffb266',blue='#80cafa'
@@ -18,6 +18,10 @@ const notice=s=>{$('#notice').textContent=s;if(s)window.scrollTo(0,0)}
 let trails=[],runs=[],db,current,report,other,chosen,draw=()=>{},stopCamera,frame,selected=0,view='home',resort='Bear Creek',level='',query='',year='',filter='',goal=300
 const trailOf=r=>trails.find(t=>t.id===r.trailID)
 const name=r=>trailOf(r)?.name||'Unmatched run'
+try{
+ const saved=Number(localStorage.getItem('arcline-goal-seconds'))
+ if(saved>=60&&saved<=1800&&saved%30===0)goal=saved
+}catch{}
 function show(html,page='home'){
  cancelAnimationFrame(frame);frame=0;draw=()=>{};notice('')
  document.querySelectorAll('nav button').forEach(b=>b.setAttribute('aria-current',page===b.dataset.action?'page':'false'))
@@ -105,9 +109,9 @@ function strokeMap(el,lines,overlay,zoom=1,pan=[0,0]){
 let range,head=0,playbackSpeed=4
 function lane(q,r,id,fraction){
  const t=trailOf(r),points=q.data,now=r.started+(r.stopped-r.started)*fraction
- let lo=0,hi=points.length
- while(lo<hi){const k=(hi+lo)>>1;if(points[k].t<=now)lo=k+1;else hi=k}
- const i=Math.max(0,lo-1),p=points[i],active=points[selected===-1?0:i],fresh=now>=p.t-.01&&now-p.t<3.5&&(!points[i+1]?.gap||now-p.t<1.5)
+ const at=cursor(q,r,id==='A'?head:now-r.started,id==='A'&&head===range[1]),fresh=!!at,p=at?.p,active=at?.marker
+ const turn=at?.turn
+ if(id==='A'&&turn&&turn.index!==selected)selectTurn(turn.index,false)
  const color=j=>{
   const arc=q.turns[points[j].turn]
   if(!arc||arc.sparse||q.score===null)return '#699eca'
@@ -118,7 +122,13 @@ function lane(q,r,id,fraction){
    dot(c,xy(active),'#081624',9);dot(c,xy(active),'#f9ffff',6)
   }
  })
- $('#live'+id).innerHTML='<div class="sub">'+(fresh?clock(now-r.started):'GPS gap')+' / '+clock(r.stopped-r.started)+'</div>'+stats(['Speed',fresh?mph(p.speed):'—','mph'],['Pitch',fresh?fmt(pitch(t,p)):'—','°'],['Pulse',fresh?fmt(p.hr):'—','bpm'])
+ const label=turn?(turn.angle>0?'Right':'Left')+' '+(turn.index+1)+' · '+fmt(Math.abs(turn.angle))+'° path':fresh?'Between turns':'GPS gap'
+ const pace=at?.pace,lead=Math.round(pace?.lead??0)
+ const delta=lead===0?'On target':clock(Math.abs(lead))+(lead>0?' ahead':' behind')
+ const time=pace?.finish==null?'—':clock(pace.finish)
+ $('#live'+id).innerHTML='<div class="sub">'+clock(now-r.started)+' / '+clock(r.stopped-r.started)+' · <span class="accent">'+label+'</span></div>'+stats(['Speed',fresh?mph(p.speed):'—','mph'],['Pitch',fresh?fmt(pitch(t,p)):'—','°'],['Pulse',fresh?fmt(p.hr):'—','bpm'])+
+ (pace?'<div class="sub">'+clock(r.goal)+' target · '+delta+'<br>Finish pace '+time+' · '+miles(pace.remaining)+' mi left</div>':'')
+
 }
 function paint(){
  const f=head/Math.max(1,current.stopped-current.started)
@@ -170,16 +180,16 @@ function openRun(r,comparison=null){
  current=r;report=review(r);other=comparison?{run:comparison,report:review(comparison)}:null
  const q=report,t=trailOf(r),duration=r.stopped-r.started
  selected=0;head=0;range=[0,duration];playbackSpeed=4
- const options=r.sample?[sample(t,4)]:runs.filter(x=>x.id!==r.id&&t&&x.trailID===t.id)
+ const options=r.sample?[{...sample(t,4),goal:r.goal}]:runs.filter(x=>x.id!==r.id&&t&&x.trailID===t.id)
  const comparisonUI=options.length?'<select id="compare" aria-label="Compare runs">'+opt('','Solo replay',!other)+options.map((x,i)=>opt(i,x.sample?'Compare shorter turns':date(x)+' · '+clock(x.stopped-x.started),other?.run.id===x.id)).join('')+'</select>':''
  show('<div class="row"><span class="eyebrow">'+date(r)+'</span>'+button('import','Import +')+'</div><h1>'+text(name(r))+'</h1><p>'+(t?text(marker(t)+' · '+t.resort):'GPS track')+'</p>'+
  '<section class="card">'+stats(['Turns',q.turns.length],['Duration',clock(duration)],['Distance',miles(q.meters),'mi'])+
  (other?'<div class="split"><b>A · This run</b><b>B · Comparison</b>'+laneHTML('A')+laneHTML('B')+'</div><small>Aligned by elapsed percentage. Each run has its own clock.</small>'+stats(['Rhythm A / B',fmt(q.score)+' / '+fmt(other.report.score)],['Turns A / B',q.turns.length+' / '+other.report.turns.length],['Avg. s A / B',fmt(q.avg,1)+' / '+fmt(other.report.avg,1)]):laneHTML('A'))+
  '<div class="row"><button id="play" data-action="play">Play</button><input aria-label="Replay position" type="range" id="progress" min="0" step="any" max="'+duration+'" value="0"><button id="rate" data-action="rate">4×</button></div>'+
- '<small><span class="accent">● On rhythm</span> &nbsp; <span class="warn">● Varied</span> &nbsp; <span class="blue">● Unscored</span></small><small>Mint marks turns within 20% of average time. Pitch is from mapped terrain.'+(q.breaks?' GPS gaps are left blank.':'')+'</small>'+comparisonUI+'</section>'+
+ '<small><span class="accent">● On rhythm</span> &nbsp; <span class="warn">● Varied</span> &nbsp; <span class="blue">● Unscored</span></small><small>Mint marks turns within 20% of average time. Pitch is from mapped terrain. Pace compares distance along this recording with an even target. Finish pace projects the average so far.'+(q.breaks?' GPS gaps are left blank.':'')+'</small>'+comparisonUI+'</section>'+
  '<section class="card"><h2>Turn coaching</h2>'+coach(q)+'</section>'+
  (q.turns.length?'<section class="card"><div class="row"><button id="prev" data-action="prev" class="circle" aria-label="Previous turn">‹</button><h2 id="which"></h2><button id="next" data-action="next" class="circle" aria-label="Next turn">›</button></div><canvas id="detail" aria-label="Selected turn highlighted"></canvas><input id="turn" aria-label="Turn number" type="range" min="0" value="0" max="'+(q.turns.length-1)+'"><div id="metrics" class="stack"></div></section>':'<p>No clear turns. GPS may have been too sparse.</p>')+
- '<section class="card">'+stats(['Top speed',mph(q.peak),'mph'],['Mean pulse',fmt(q.pulse),'bpm'],['Time goal',clock(r.goal)])+'<small>Recorded time was '+clock(Math.abs(duration-r.goal))+(duration<=r.goal?' under':' over')+' the target. Compare only equivalent routes.</small></section>'+button('scan','Scan watch replay')+(r.sample?button('closeSample','Close sample','link'):''))
+ '<section class="card">'+stats(['Top speed',mph(q.peak),'mph'],['Mean pulse',fmt(q.pulse),'bpm'],['Time goal',clock(r.goal)])+'<small>'+(Math.round(duration)===r.goal?'Finished on target':clock(Math.abs(duration-r.goal))+(duration<r.goal?' under':' over')+' the target')+'. Compare only equivalent routes.</small></section>'+button('scan','Scan watch replay')+(r.sample?button('closeSample','Close sample','link'):''))
  $('#progress').oninput=e=>{pause();head=+e.target.value;range=[0,duration];paint()}
  if($('#compare'))$('#compare').onchange=e=>openRun(r,e.target.value===''?null:options[+e.target.value])
  if($('#turn'))$('#turn').oninput=e=>selectTurn(+e.target.value)
@@ -194,7 +204,7 @@ function browse(){
  const el=$('#atlas')
  $('#mountain').onchange=e=>{resort=e.target.value;level='';query='';chosen=null;z=1;pan=[0,0];browse()}
  $('#level').onchange=e=>{level=e.target.value;chosen=null;z=1;pan=[0,0];draw()}
- $('#goal').oninput=e=>{goal=+e.target.value;$('#clock').textContent=clock(goal);draw()}
+ $('#goal').oninput=e=>{goal=+e.target.value;try{localStorage.setItem('arcline-goal-seconds',String(goal))}catch{notice('Target applies until you close this page.')}$('#clock').textContent=clock(goal);draw()}
  $('#search').value=query
  $('#search').oninput=e=>{query=e.target.value;list()}
  const all=trails.filter(t=>t.resort===resort)
@@ -331,7 +341,7 @@ async function scan(){
     if(qr)try{
      const result=frames.add(qr.binaryData)
      if(result)status.textContent=result.received+' / '+result.count+' frames received'
-     if(result?.run){dialog.close();await save([result.run]);return}
+     if(result?.run){result.run.goal=goal;dialog.close();await save([result.run]);return}
     }catch(err){dialog.close();notice('Scan incomplete. Keep the original and import its FIT file.');return}
    }
    timer=setTimeout(tick,70)
@@ -345,7 +355,7 @@ window.onresize=()=>draw()
 const actions={
  home,trails:browse,season:historyView,guide,close:()=>dialog.close(),backup,scan,play,
  import:()=>{dialog.close();$('#file').click()},
- sample:()=>openRun(sample(trails.find(t=>t.resort==='Bear Creek'&&t.name==='Broadway'))),
+ sample:()=>openRun({...sample(trails.find(t=>t.resort==='Bear Creek'&&t.name==='Broadway')),goal}),
  closeSample:home,prev:()=>selectTurn(selected-1),next:()=>selectTurn(selected+1),
  rate:()=>{playbackSpeed=playbackSpeed>=16?1:playbackSpeed*2;$('#rate').textContent=playbackSpeed+'×'},
  best:()=>{pause();const b=report.best;selectTurn(b.start);range=[head,report.data[report.turns[b.end].b].t-current.started];playbackSpeed=1;$('#rate').textContent='1×';window.scrollTo(0,0);play()},
@@ -362,7 +372,7 @@ async function boot(){
   navigator.serviceWorker.register('./sw.js',{updateViaCache:'none'}).then(reg=>{
    const check=()=>{if(reg.waiting&&navigator.serviceWorker.controller)$('#updates').innerHTML=button('refresh','Update available · Reload ArcLine','wide')}
    check();reg.onupdatefound=()=>{if(reg.installing)reg.installing.onstatechange=check}
-   navigator.serviceWorker.ready.then(()=>$('#status').textContent='Offline ready · Web 1.0.5')
+   navigator.serviceWorker.ready.then(()=>$('#status').textContent='Offline ready · Web 1.1.0')
    window.addEventListener('online',()=>reg.update().catch(()=>{}))
   }).catch(()=>$('#status').textContent='Offline cache unavailable')
  }
