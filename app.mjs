@@ -159,7 +159,7 @@ function selectTurn(i,seek=true){
  const arc=report.turns[i];if(!arc)return
  selected=i
  const {data,turns}=report
- if(seek){pause();head=data[arc.a].t-current.started;range=[0,current.stopped-current.started];paint()}
+ if(seek){pause();head=data[arc.a].t-current.started;resetClip();paint()}
  $('#turn').value=i
  $('#which').textContent=(arc.angle>0?'Right':'Left')+' · '+(i+1)+' of '+turns.length
  $('#prev').disabled=!i;$('#next').disabled=i===turns.length-1
@@ -169,14 +169,44 @@ function selectTurn(i,seek=true){
   for(const j of [arc.a,arc.b])dot(c,xy(data[j]),'white',5)
  })
 }
+function compareTempo(q){
+ if(!q.pair)return ''
+ const {steady,quick}=q.pair
+ const delta=Math.round(steady.length*3.28084)-Math.round(quick.length*3.28084)
+ const distance=delta===0?'the same distance':Math.abs(delta)+' ft '+(delta>0?'more':'less')
+ const peak=Math.max(...[steady,quick].flatMap(c=>q.turns.slice(c.start,c.end+1).map(t=>t.seconds)))
+ function clip(c,key,label){
+  const bars=q.turns.slice(c.start,c.end+1).map((t,i)=>{
+   const h=26*t.seconds/peak
+   return '<rect x="'+(i*11)+'" y="'+(28-h)+'" width="7" height="'+h+'" rx="3"/>'
+  }).join('')
+  return button(key,'<span class="row"><span>'+label+'<small>Turns '+(c.start+1)+'–'+(c.end+1)+'</small></span><svg viewBox="0 0 40 30" aria-hidden="true">'+bars+'</svg><b aria-hidden="true">▶</b></span>'+
+   stats(['Per turn',fmt(c.tempo,1),'s'],['Arc length',fmt(c.length*3.28084),'ft'],['Mean pulse',fmt(c.pulse),'bpm']),'tempo')
+ }
+ return '<section class="card"><div class="eyebrow">Replay at 1×</div><h2>Compare your tempo</h2><p>Each bar is one turn. Taller bars mean more time in the turn.</p>'+
+  clip(steady,'steady','Longer, steady turns')+clip(quick,'quick','Quicker turns')+
+  '<strong>In the longer set, each turn averaged '+fmt(steady.tempo-quick.tempo,1)+' s more and covered '+distance+'.</strong><small>Terrain and speed can vary. Heart rate can lag effort.</small>'+
+  '<details><summary>How we picked these turns</summary><p>Each set links four alternating turns with closely spaced GPS readings. We picked the longest set with each turn within 20% of its own average time, then the quickest separate set at least 10% and half a second faster per turn. Pulse needs readings in every turn and at least half the samples.</p></details></section>'
+}
+function replayClip(c,label){
+ pause();selectTurn(c.start)
+ range=[head,report.data[report.turns[c.end].b].t-current.started]
+ playbackSpeed=1;$('#rate').textContent='1×'
+ $('#clip').innerHTML='<span class="accent">'+label+' · '+(c.start+1)+'–'+(c.end+1)+'</span>'+button('full','Full run','link')
+ $('#mapA').scrollIntoView({block:'start'});play()
+}
+function resetClip(){
+ range=[0,current.stopped-current.started]
+ $('#clip').replaceChildren()
+}
 function coach(q){
  if(!q.eligible)return '<p class="warn">Partial recording. Scores and coaching are paused.</p>'
  const {score,symmetry,l,r,best,clear,avg}=q
  const cue=symmetry==null?'Record at least two clear turns each way to compare your timing.':symmetry<90?(l<r?'Left':'Right')+' turns averaged '+(100-symmetry)+'% less time. On similar terrain, aim for a matched tempo on both sides.':best?'Your steadiest sequence averaged '+fmt(best.duration/4,1)+' seconds per turn. Compare that cadence on your next run on the same trail.':'Compare your timing on a repeat of this trail.'
  const short=clear.filter(x=>x.seconds<avg).map(x=>x.pulse).filter(Number.isFinite),long=clear.filter(x=>x.seconds>=avg).map(x=>x.pulse).filter(Number.isFinite)
  return stats(['Rhythm',fmt(score),'/100'],['Symmetry',fmt(symmetry),'%'],['Avg. turn',fmt(avg,1),'s'])+'<div class="divider"></div><div class="eyebrow">Next run</div><p>'+cue+'</p>'+
- (best?button('best','Replay turns '+(best.start+1)+'–'+(best.end+1)):'')+
- (short.length>=2&&long.length>=2?'<small>Shorter turns averaged '+fmt(mean(short))+' bpm and longer turns '+fmt(mean(long))+' bpm. Heart rate can lag effort.</small>':'')+
+ (best&&![q.pair?.steady,q.pair?.quick].includes(best)?button('best','Replay turns '+(best.start+1)+'–'+(best.end+1)):'')+
+ (!q.pair&&short.length>=2&&long.length>=2?'<small>Shorter turns averaged '+fmt(mean(short))+' bpm and longer turns '+fmt(mean(long))+' bpm. Heart rate can lag effort.</small>':'')+
  '<details><summary>How scoring works</summary><p>Rhythm uses average absolute deviation from mean turn time as a percentage, subtracted from 100 with a minimum of zero. Four clear turns are needed. Symmetry compares the shorter and longer side averages. GPS direction changes describe your path. Measuring ski-edge angle or foot pressure requires other sensors.</p></details>'
 }
 const laneHTML=id=>'<div class="stack"><canvas id="map'+id+'" aria-label="Run '+id+' track"></canvas><div id="live'+id+'" class="stack"></div></div>'
@@ -192,12 +222,12 @@ function openRun(r,comparison=null){
  show('<div class="row"><span class="eyebrow">'+date(r)+'</span>'+button('import','Import +')+'</div><h1>'+text(name(r))+'</h1><p>'+(t?text(marker(t)+' · '+t.resort):'GPS track')+'</p>'+
  '<section class="card">'+stats(['Turns',q.turns.length],['Duration',clock(duration)],['Distance',miles(q.meters),'mi'])+
  (other?'<div class="split"><b>A · This run</b><b>B · Comparison</b>'+laneHTML('A')+laneHTML('B')+'</div><small>Aligned by elapsed percentage. Each run has its own clock.</small>'+stats(['Rhythm A / B',fmt(q.score)+' / '+fmt(other.report.score)],['Turns A / B',q.turns.length+' / '+other.report.turns.length],['Avg. s A / B',fmt(q.avg,1)+' / '+fmt(other.report.avg,1)]):laneHTML('A'))+
- '<div class="row"><button id="play" data-action="play">Play</button><input aria-label="Replay position" type="range" id="progress" min="0" step="any" max="'+duration+'" value="0"><button id="rate" data-action="rate">4×</button></div>'+
+ '<div class="row" id="clip"></div><div class="row"><button id="play" data-action="play">Play</button><input aria-label="Replay position" type="range" id="progress" min="0" step="any" max="'+duration+'" value="0"><button id="rate" data-action="rate">4×</button></div>'+
  '<small><span class="accent">● On rhythm</span> &nbsp; <span class="warn">● Varied</span> &nbsp; <span class="blue">● Unscored</span></small><small>Mint marks turns within 20% of average time. Pitch is from mapped terrain. Pace compares distance along this recording with an even target. Finish pace projects the average so far.'+(q.breaks?' GPS gaps are left blank.':'')+'</small>'+comparisonUI+'</section>'+
- '<section class="card"><h2>Turn coaching</h2>'+coach(q)+'</section>'+
+ '<section class="card"><h2>Turn coaching</h2>'+coach(q)+'</section>'+compareTempo(q)+
  (q.turns.length?'<section class="card"><div class="row"><button id="prev" data-action="prev" class="circle" aria-label="Previous turn">‹</button><h2 id="which"></h2><button id="next" data-action="next" class="circle" aria-label="Next turn">›</button></div><canvas id="detail" aria-label="Selected turn highlighted"></canvas><input id="turn" aria-label="Turn number" type="range" min="0" value="0" max="'+(q.turns.length-1)+'"><div id="metrics" class="stack"></div></section>':'<p>No clear turns. GPS may have been too sparse.</p>')+
  '<section class="card">'+stats(['Top speed',mph(q.peak),'mph'],['Mean pulse',fmt(q.pulse),'bpm'],['Time goal',clock(r.goal)])+'<small>'+result+'</small></section>'+button('scan','Scan watch replay')+(r.sample?button('closeSample','Close sample','link'):''))
- $('#progress').oninput=e=>{pause();head=+e.target.value;range=[0,duration];paint()}
+ $('#progress').oninput=e=>{pause();head=+e.target.value;resetClip();paint()}
  if($('#compare'))$('#compare').onchange=e=>openRun(r,e.target.value===''?null:options[+e.target.value])
  if($('#turn'))$('#turn').oninput=e=>selectTurn(+e.target.value)
  draw=()=>{paint();selectTurn(selected,false)};draw()
@@ -385,7 +415,8 @@ const actions={
  sample:()=>openRun({...sample(trails.find(t=>t.resort==='Bear Creek'&&t.name==='Broadway')),goal}),
  closeSample:home,prev:()=>selectTurn(selected-1),next:()=>selectTurn(selected+1),
  rate:()=>{playbackSpeed=playbackSpeed>=16?1:playbackSpeed*2;$('#rate').textContent=playbackSpeed+'×'},
- best:()=>{pause();const b=report.best;selectTurn(b.start);range=[head,report.data[report.turns[b.end].b].t-current.started];playbackSpeed=1;$('#rate').textContent='1×';window.scrollTo(0,0);play()},
+ best:()=>replayClip(report.best,'Steadiest'),steady:()=>replayClip(report.pair.steady,'Longer'),quick:()=>replayClip(report.pair.quick,'Quicker'),
+ full:()=>{pause();head=0;resetClip();paint()},
  in:()=>{z=Math.min(16,z*1.7);draw()},out:()=>{z=Math.max(1,z/1.7);pan=pan.map(a=>a/1.7);if(z===1)pan=[0,0];draw()},fit:()=>{z=1;pan=[0,0];draw()},
  pick:i=>{chosen=trails[i];pan=[0,0];z=1;draw();window.scrollTo(0,0)},run:i=>openRun(runs[i]),
  update:async()=>{dialog.close();try{
@@ -416,7 +447,7 @@ async function boot(){
     check()
    }
    reg.onupdatefound=watch;watch()
-   navigator.serviceWorker.ready.then(()=>$('#status').textContent='Offline ready · Web 1.1.1')
+   navigator.serviceWorker.ready.then(()=>$('#status').textContent='Offline ready · Web 1.2.0')
    let checked=Date.now()
    const refresh=()=>{
     checked=Date.now()

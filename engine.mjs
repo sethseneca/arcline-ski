@@ -69,7 +69,7 @@ export function review(run){
    const length=data[b].meters-data[a].meters
    if(length<=4||length/seconds<=2.5)return
    const sparse=steps<2||b-a<2||seconds/(b-a)>1.6
-   const pulse=mean(data.slice(a,b+1).map(x=>x.hr).filter(Number.isFinite))
+   const pulse=mean(data.slice(a,b).map(x=>x.hr).filter(Number.isFinite))
    const index=turns.length
    for(let j=a;j<b;j++)data[j].turn=index
    turns.push({a,b,angle,seconds,sparse,length,pulse,radius:length/Math.abs(angle*rad),index})
@@ -104,15 +104,39 @@ export function review(run){
  const eligible=complete(run)
  const symmetry=eligible&&left.length>=2&&right.length>=2?Math.round(100*Math.min(l,r)/Math.max(l,r)):null
  const score=eligible&&clear.length>=4?rhythm(clear):null
- let best=null
- if(score!==null)for(let i=3;i<turns.length;i++){
+ const {best,pair}=score===null?{best:null,pair:null}:highlights(turns,data)
+ const pulse=mean(data.map(p=>p.hr).filter(Number.isFinite))
+ return {data,turns,clear,avg,score,symmetry,l,r,meters,peak,pulse,best,pair,breaks,eligible}
+}
+// Four alternating turns per clip. Rank by time, independently of speed and pulse.
+function highlights(turns,data){
+ let best=null,steady=null
+ const clips=[]
+ for(let i=3;i<turns.length;i++){
   const a=turns.slice(i-3,i+1)
   if(a.some((x,j)=>x.sparse||(j&&(x.a!==a[j-1].b||x.angle*a[j-1].angle>=0))))continue
   const grade=rhythm(a),duration=data[a[3].b].t-data[a[0].a].t
-  if(!best||grade>best.grade||(grade===best.grade&&duration>best.duration))best={start:i-3,end:i,grade,duration}
+  const clip={start:i-3,end:i,grade,duration,tempo:duration/4,length:mean(a.map(t=>t.length))}
+  if(!best||grade>best.grade||(grade===best.grade&&duration>best.duration))best=clip
+  // The average sampling interval alone can hide a missing point in a long arc.
+  if(a.some(t=>data.slice(t.a,t.b).some((p,j)=>data[t.a+j+1].t-p.t>1.6)))continue
+  clips.push(clip)
+  if(a.some(t=>Math.abs(t.seconds-clip.tempo)>.2*clip.tempo))continue
+  if(!steady||duration>steady.duration||(duration===steady.duration&&grade>steady.grade))steady=clip
  }
- const pulse=mean(data.map(p=>p.hr).filter(Number.isFinite))
- return {data,turns,clear,avg,score,symmetry,l,r,meters,peak,pulse,best,breaks,eligible}
+ let quick=null
+ if(steady)for(const c of clips){
+  if(c.end>=steady.start&&c.start<=steady.end)continue
+  if(steady.tempo-c.tempo<Math.max(.5,steady.tempo*.1))continue
+  if(!quick||c.duration<quick.duration||(c.duration===quick.duration&&c.grade>quick.grade))quick=c
+ }
+ if(!quick)return {best,pair:null}
+ for(const c of [steady,quick]){
+  const group=turns.slice(c.start,c.end+1),points=data.slice(group[0].a,group[3].b)
+  const pulse=points.map(p=>p.hr).filter(Number.isFinite)
+  c.pulse=group.every(t=>t.pulse!=null)&&pulse.length*2>=points.length?mean(pulse):null
+ }
+ return {best,pair:{steady,quick}}
 }
 export function sample(t,cadence=6){
  const data=[]

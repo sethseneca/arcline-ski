@@ -49,3 +49,11 @@ video{background:black;aspect-ratio:1;object-fit:cover;border-radius:18px}
 .split .stats{grid-template-columns:1fr}.split .stats div{display:flex;align-items:center;justify-content:space-between}
 .split .stats strong{font-size:1rem}
 @media(max-width:370px){body{padding-inline:10px}.card{padding:14px}.stats small{font-size:.69rem}.tools button{padding:8px}}
+
+#clip:empty{display:none}
+.tempo{text-align:left;padding:14px;display:grid;gap:12px;font-variant-numeric:tabular-nums}
+.tempo span small{display:block;margin-top:2px}
+.tempo svg{margin-left:auto;width:46px;height:34px;flex:none;stroke:none;fill:var(--mint)}
+.tempo[data-action=quick] svg{fill:var(--blue)}
+.tempo b{color:var(--mint)}
+.tempo .stats strong{font-size:clamp(1rem,4.6vw,1.35rem)}
