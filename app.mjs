@@ -39,7 +39,7 @@ function hero(){
  glow.addColorStop(0,'#60e8d86b');glow.addColorStop(1,'#60e8d800');c.fillStyle=glow;c.fillRect(0,0,w,h)
  dot(c,[w*.71,54],mint,24)
  for(let k=0;k<3;k++){
-  const points=[[[0,87],[.18,63],[.28,79],[.49,16],[.64,68],[.75,56],[1,90]],[[0,96],[.23,31],[.47,101],[.6,83],[.7,103],[.85,65],[1,89]],[[0,66],[.18,111],[.35,77],[.56,117],[.79,89],[1,123]]][k]
+  const points=[[[0,87],[.18,63],[.28,79],[.355,50],[.39,57],[.49,16],[.64,68],[.75,56],[1,90]],[[0,96],[.23,31],[.47,101],[.6,83],[.7,103],[.85,65],[1,89]],[[0,66],[.18,111],[.35,77],[.56,117],[.79,89],[1,123]]][k]
   c.beginPath();c.moveTo(0,h);points.forEach(([x,y])=>c.lineTo(w*x,y));c.lineTo(w,h);c.fillStyle=['#295778','#183e59','#0d2a40'][k];c.fill()
   for(let i=0;i<points.length-1;i++){
    const [x,y]=points[i],[u,v]=points[i+1]
@@ -362,7 +362,7 @@ async function boot(){
   navigator.serviceWorker.register('./sw.js',{updateViaCache:'none'}).then(reg=>{
    const check=()=>{if(reg.waiting&&navigator.serviceWorker.controller)$('#updates').innerHTML=button('refresh','Update available · Reload ArcLine','wide')}
    check();reg.onupdatefound=()=>{if(reg.installing)reg.installing.onstatechange=check}
-   navigator.serviceWorker.ready.then(()=>$('#status').textContent='Offline ready · Web 1.0.4')
+   navigator.serviceWorker.ready.then(()=>$('#status').textContent='Offline ready · Web 1.0.5')
    window.addEventListener('online',()=>reg.update().catch(()=>{}))
   }).catch(()=>$('#status').textContent='Offline cache unavailable')
  }
