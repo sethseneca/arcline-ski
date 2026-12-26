@@ -1,0 +1,350 @@
+import {prepare,match,pitch,review,sample,parseFile,Frames,normalize,mean,vector} from './engine.mjs'
+import {readQR} from './codecs.mjs'
+const $=s=>document.querySelector(s), app=$('#app'),dialog=$('#dialog')
+const mint='#72f7cf',orange='#ffb266',blue='#80cafa'
+const levels={novice:['● Beginner','#8ee8cf'],easy:['● Green','#69e38a'],intermediate:['■ Blue',blue],advanced:['◆ Black','#effaff'],expert:['◆◆ Double black','#d090ff']}
+const text=x=>String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))
+const clock=t=>{const s=Math.max(0,Math.round(t));return Math.floor(s/60)+':'+String(s%60).padStart(2,'0')}
+const fmt=(n,d=0)=>Number.isFinite(n)?n.toFixed(d):'—'
+const miles=m=>fmt(m/1609.344,2), mph=v=>v==null?'—':fmt(v*2.23694,1)
+const date=r=>r.sample?'Simulated run':new Date(r.started*1000).toLocaleString(undefined,{month:'short',day:'numeric',year:'numeric',hour:'numeric',minute:'2-digit'})
+const stats=(...rows)=>'<div class="stats">'+rows.map(([label,v,u])=>'<div><small>'+label+'</small><strong>'+v+' <em>'+(v==='—'?'':u||'')+'</em></strong></div>').join('')+'</div>'
+const button=(key,label,cls='')=>'<button class="'+cls+'" data-action="'+key+'">'+label+'</button>'
+const opt=(value,label,selected)=>'<option value="'+text(value)+'" '+(selected?'selected':'')+'>'+text(label)+'</option>'
+const row=(action,title,sub,extra='›')=>button(action,'<span>'+text(title)+'<small>'+text(sub)+'</small></span><b>'+extra+'</b>','item')
+const marker=t=>levels[t.level]?.[0]||'Unrated'
+const season=r=>{const [m,,y]=new Date(r.started*1000).toLocaleDateString('en-US',{timeZone:'America/New_York'}).split('/').map(Number);return y-(m<7?1:0)}
+const notice=s=>{$('#notice').textContent=s;if(s)window.scrollTo(0,0)}
+let trails=[],runs=[],db,current,report,other,chosen,draw=()=>{},stopCamera,frame,selected=0,view='home',resort='Bear Creek',level='',query='',year='',filter='',goal=300
+const trailOf=r=>trails.find(t=>t.id===r.trailID)
+const name=r=>trailOf(r)?.name||'Unmatched run'
+function show(html,page='home'){
+ cancelAnimationFrame(frame);frame=0;draw=()=>{};notice('')
+ document.querySelectorAll('nav button').forEach(b=>b.setAttribute('aria-current',page===b.dataset.action?'page':'false'))
+ view=page;app.innerHTML=html;window.scrollTo(0,0)
+}
+function canvas(el){
+ const w=el.clientWidth,h=el.clientHeight,d=Math.min(3,devicePixelRatio||1)
+ el.width=w*d;el.height=h*d
+ const c=el.getContext('2d');c.scale(d,d);c.lineJoin=c.lineCap='round'
+ return {c,w,h}
+}
+function line(c,a,b,color,width=1){
+ c.strokeStyle=color;c.lineWidth=width;c.beginPath();c.moveTo(...a);c.lineTo(...b);c.stroke()
+}
+function dot(c,a,color,n=5){c.beginPath();c.arc(...a,n,0,Math.PI*2);c.fillStyle=color;c.fill()}
+function hero(){
+ const {c,w,h}=canvas($('#art'))
+ const glow=c.createRadialGradient(w*.71,60,2,w*.71,60,92)
+ glow.addColorStop(0,'#60e8d86b');glow.addColorStop(1,'#60e8d800');c.fillStyle=glow;c.fillRect(0,0,w,h)
+ dot(c,[w*.71,54],mint,24)
+ for(let k=0;k<3;k++){
+  const points=[[[0,87],[.18,63],[.28,79],[.49,16],[.64,68],[.75,56],[1,90]],[[0,96],[.23,31],[.47,101],[.6,83],[.7,103],[.85,65],[1,89]],[[0,66],[.18,111],[.35,77],[.56,117],[.79,89],[1,123]]][k]
+  c.beginPath();c.moveTo(0,h);points.forEach(([x,y])=>c.lineTo(w*x,y));c.lineTo(w,h);c.fillStyle=['#295778','#183e59','#0d2a40'][k];c.fill()
+  for(let i=0;i<points.length-1;i++){
+   const [x,y]=points[i],[u,v]=points[i+1]
+   line(c,[x*w,y],[u*w,v],'#a0dbef91',1.4)
+   if(v>y){c.fillStyle='#8ac7e622';c.beginPath();c.moveTo(w*x,y);c.lineTo(w*u,v);c.lineTo(w*(x+.03),v+28);c.fill()}
+  }
+ }
+ for(let i=0;i<9;i++){c.beginPath();c.moveTo(0,114+i*9);c.bezierCurveTo(w*.4,167+i*7,w*.67,80+i*11,w,130+i*8);c.strokeStyle='#79c9ef36';c.lineWidth=1;c.stroke()}
+ c.beginPath();c.moveTo(w*.53,109);c.bezierCurveTo(w*.21,132,w*.88,124,w*.57,147);c.bezierCurveTo(w*.45,156,w*.22,150,w*.35,181);c.strokeStyle=mint;c.lineWidth=3;c.stroke();dot(c,[w*.53,109],'white',4)
+}
+function home(){
+ if(runs.length)return openRun(runs[0])
+ show('<section class="hero"><div class="eyebrow">Downhill &nbsp; / &nbsp; Turn analysis</div><h1>Find your rhythm.</h1><canvas id="art" aria-label="Ski tracks winding down a ridge"></canvas><p>Review each turn, replay your line and find your steadiest stretch.</p>'+button('import','Import a run','primary wide')+button('scan','Scan watch replay','wide')+'</section>'+row('sample','Explore a sample run','Broadway · Bear Creek · 24 turns')+button('guide','How to get runs from Garmin','link')+'<p class="sub">Your runs stay on this device. Back them up before clearing site data.</p>')
+ draw=hero;draw()
+}
+function strokeMap(el,lines,overlay,zoom=1,pan=[0,0]){
+ const {c,w,h}=canvas(el),origin=lines[0].pts[0]
+ let x=Infinity,y=Infinity,X=-Infinity,Y=-Infinity
+ const flat=p=>{const [u,v]=vector(origin,p);return [u,-v]}
+ for(const {pts} of lines)for(const p of pts){const [u,v]=flat(p);x=Math.min(x,u);y=Math.min(y,v);X=Math.max(X,u);Y=Math.max(Y,v)}
+ const scale=Math.min((w-50)/Math.max(1,X-x),(h-68)/Math.max(1,Y-y))*zoom
+ const project=p=>{const [u,v]=flat(p);return [(u-(X+x)/2)*scale+w/2+pan[0],(v-(Y+y)/2)*scale+h/2+pan[1]]}
+ const hits=[]
+ for(const {pts,color,width,trail} of lines){
+  let a=project(pts[0])
+  for(let i=1;i<pts.length;i++){
+   const b=project(pts[i]);if(!pts[i].gap){line(c,a,b,typeof color==='function'?color(i-1):color,width);if(trail)hits.push({a,b,trail})}
+   a=b
+  }
+ }
+ c.font='bold 12px -apple-system, sans-serif';c.fillStyle='#e6f6ff';c.fillText('↑ N',13,22)
+ const m=[1000,500,200,100,50,20,10,5,2,1].find(k=>k*scale<75)
+ if(m){line(c,[13,h-12],[13+m*scale,h-12],'white',2);c.fillText(m+' m',13,h-19)}
+ if(overlay)overlay(c,project)
+ return hits
+}
+let range,head=0,playbackSpeed=4
+function lane(q,r,id,fraction){
+ const t=trailOf(r),points=q.data,now=r.started+(r.stopped-r.started)*fraction
+ let lo=0,hi=points.length
+ while(lo<hi){const k=(hi+lo)>>1;if(points[k].t<=now)lo=k+1;else hi=k}
+ const i=Math.max(0,lo-1),p=points[i],active=points[selected===-1?0:i],fresh=now>=p.t-.01&&now-p.t<3.5&&(!points[i+1]?.gap||now-p.t<1.5)
+ const color=j=>{
+  const arc=q.turns[points[j].turn]
+  if(!arc||arc.sparse||q.score===null)return '#699eca'
+  return Math.abs(arc.seconds-q.avg)<=.2*q.avg?mint:orange
+ }
+ strokeMap($('#map'+id),[{pts:points,color,width:3}],(c,xy)=>{
+  if(fresh){
+   dot(c,xy(active),'#081624',9);dot(c,xy(active),'#f9ffff',6)
+  }
+ })
+ $('#live'+id).innerHTML='<div class="sub">'+(fresh?clock(now-r.started):'GPS gap')+' / '+clock(r.stopped-r.started)+'</div>'+stats(['Speed',fresh?mph(p.speed):'—','mph'],['Pitch',fresh?fmt(pitch(t,p)):'—','°'],['Pulse',fresh?fmt(p.hr):'—','bpm'])
+}
+function paint(){
+ const f=head/Math.max(1,current.stopped-current.started)
+ lane(report,current,'A',f)
+ if(other)lane(other.report,other.run,'B',f)
+ $('#progress').value=head
+}
+function pause(){
+ cancelAnimationFrame(frame);frame=0
+ if($('#play'))$('#play').textContent='Play'
+}
+function play(){
+ if(frame){pause();return}
+ if(head>=range[1]-.01||head<range[0])head=range[0]
+ let last=performance.now()
+ $('#play').textContent='Pause'
+ function tick(now){
+  if(now-last>65){head=Math.min(range[1],head+(now-last)*playbackSpeed/1000);last=now;paint()}
+  if(head>=range[1])pause();else frame=requestAnimationFrame(tick)
+ }
+ frame=requestAnimationFrame(tick)
+}
+function selectTurn(i,seek=true){
+ const arc=report.turns[i];if(!arc)return
+ selected=i
+ const {data,turns}=report
+ if(seek){pause();head=data[arc.a].t-current.started;range=[0,current.stopped-current.started];paint()}
+ $('#turn').value=i
+ $('#which').textContent=(arc.angle>0?'Right':'Left')+' · '+(i+1)+' of '+turns.length
+ $('#prev').disabled=!i;$('#next').disabled=i===turns.length-1
+ $('#metrics').innerHTML=stats(['Path change',fmt(Math.abs(arc.angle)),'°'],['Est. radius',fmt(arc.radius,1),'m'],['Duration',fmt(arc.seconds,1),'s'])+'<div class="divider"></div>'+stats(['Turn speed',mph(arc.length/arc.seconds),'mph'],['Pulse',fmt(arc.pulse),'bpm'],['Arc length',fmt(arc.length*3.28084),'ft'])+(arc.sparse?'<small class="warn">Sparse GPS · excluded from rhythm scores</small>':'')
+ const start=Math.max(0,arc.a-4),pts=data.slice(start,arc.b+5)
+ strokeMap($('#detail'),[{pts,width:4,color:j=>j+start>=arc.a&&j+start<arc.b?mint:'#375779'}],(c,xy)=>{
+  for(const j of [arc.a,arc.b])dot(c,xy(data[j]),'white',5)
+ })
+}
+function coach(q){
+ if(!q.eligible)return '<p class="warn">Partial recording. Scores and coaching are paused.</p>'
+ const {score,symmetry,l,r,best,clear,avg}=q
+ const cue=symmetry==null?'Record at least two clear turns each way to compare your timing.':symmetry<90?(l<r?'Left':'Right')+' turns averaged '+(100-symmetry)+'% less time. On similar terrain, aim for a matched tempo on both sides.':best?'Your steadiest sequence averaged '+fmt(best.duration/4,1)+' seconds per turn. Compare that cadence on your next run on the same trail.':'Compare your timing on a repeat of this trail.'
+ const short=clear.filter(x=>x.seconds<avg).map(x=>x.pulse).filter(Number.isFinite),long=clear.filter(x=>x.seconds>=avg).map(x=>x.pulse).filter(Number.isFinite)
+ return stats(['Rhythm',fmt(score),'/100'],['Symmetry',fmt(symmetry),'%'],['Avg. turn',fmt(avg,1),'s'])+'<div class="divider"></div><div class="eyebrow">Next run</div><p>'+cue+'</p>'+
+ (best?button('best','Replay turns '+(best.start+1)+'–'+(best.end+1)):'')+
+ (short.length>=2&&long.length>=2?'<small>Shorter turns averaged '+fmt(mean(short))+' bpm and longer turns '+fmt(mean(long))+' bpm. Heart rate can lag effort.</small>':'')+
+ '<details><summary>How scoring works</summary><p>Rhythm uses average absolute deviation from mean turn time as a percentage, subtracted from 100 with a minimum of zero. Four clear turns are needed. Symmetry compares the shorter and longer side averages. GPS direction changes describe your path. Measuring ski-edge angle or foot pressure requires other sensors.</p></details>'
+}
+const laneHTML=id=>'<div class="stack"><canvas id="map'+id+'" aria-label="Run '+id+' track"></canvas><div id="live'+id+'" class="stack"></div></div>'
+function openRun(r,comparison=null){
+ current=r;report=review(r);other=comparison?{run:comparison,report:review(comparison)}:null
+ const q=report,t=trailOf(r),duration=r.stopped-r.started
+ selected=0;head=0;range=[0,duration];playbackSpeed=4
+ const options=r.sample?[sample(t,4)]:runs.filter(x=>x.id!==r.id&&t&&x.trailID===t.id)
+ const comparisonUI=options.length?'<select id="compare" aria-label="Compare runs">'+opt('','Solo replay',!other)+options.map((x,i)=>opt(i,x.sample?'Compare shorter turns':date(x)+' · '+clock(x.stopped-x.started),other?.run.id===x.id)).join('')+'</select>':''
+ show('<div class="row"><span class="eyebrow">'+date(r)+'</span>'+button('import','Import +')+'</div><h1>'+text(name(r))+'</h1><p>'+(t?text(marker(t)+' · '+t.resort):'GPS track')+'</p>'+
+ '<section class="card">'+stats(['Turns',q.turns.length],['Duration',clock(duration)],['Distance',miles(q.meters),'mi'])+
+ (other?'<div class="split"><b>A · This run</b><b>B · Comparison</b>'+laneHTML('A')+laneHTML('B')+'</div><small>Aligned by elapsed percentage. Each run has its own clock.</small>'+stats(['Rhythm A / B',fmt(q.score)+' / '+fmt(other.report.score)],['Turns A / B',q.turns.length+' / '+other.report.turns.length],['Avg. s A / B',fmt(q.avg,1)+' / '+fmt(other.report.avg,1)]):laneHTML('A'))+
+ '<div class="row"><button id="play" data-action="play">Play</button><input aria-label="Replay position" type="range" id="progress" min="0" step="any" max="'+duration+'" value="0"><button id="rate" data-action="rate">4×</button></div>'+
+ '<small><span class="accent">● On rhythm</span> &nbsp; <span class="warn">● Varied</span> &nbsp; <span class="blue">● Unscored</span></small><small>Mint marks turns within 20% of average time. Pitch is from mapped terrain.'+(q.breaks?' GPS gaps are left blank.':'')+'</small>'+comparisonUI+'</section>'+
+ '<section class="card"><h2>Turn coaching</h2>'+coach(q)+'</section>'+
+ (q.turns.length?'<section class="card"><div class="row"><button id="prev" data-action="prev" class="circle" aria-label="Previous turn">‹</button><h2 id="which"></h2><button id="next" data-action="next" class="circle" aria-label="Next turn">›</button></div><canvas id="detail" aria-label="Selected turn highlighted"></canvas><input id="turn" aria-label="Turn number" type="range" min="0" value="0" max="'+(q.turns.length-1)+'"><div id="metrics" class="stack"></div></section>':'<p>No clear turns. GPS may have been too sparse.</p>')+
+ '<section class="card">'+stats(['Top speed',mph(q.peak),'mph'],['Mean pulse',fmt(q.pulse),'bpm'],['Time goal',clock(r.goal)])+'<small>Recorded time was '+clock(Math.abs(duration-r.goal))+(duration<=r.goal?' under':' over')+' the target. Compare only equivalent routes.</small></section>'+button('scan','Scan watch replay')+(r.sample?button('closeSample','Close sample','link'):''))
+ $('#progress').oninput=e=>{pause();head=+e.target.value;range=[0,duration];paint()}
+ if($('#compare'))$('#compare').onchange=e=>openRun(r,e.target.value===''?null:options[+e.target.value])
+ if($('#turn'))$('#turn').oninput=e=>selectTurn(+e.target.value)
+ draw=()=>{paint();selectTurn(selected,false)};draw()
+}
+let mapHits=[],z=1,pan=[0,0]
+function browse(){
+ show('<div class="eyebrow">Offline mountain guide</div><h1>Trail atlas</h1><div class="row"><select id="mountain" aria-label="Mountain">'+[...new Set(trails.map(t=>t.resort))].map(v=>opt(v,v,v===resort)).join('')+'</select><select aria-label="Difficulty" id="level">'+opt('','All ratings',!level)+Object.entries(levels).map(([k,v])=>opt(k,v[0],k===level)).join('')+'</select></div>'+
+ '<section class="card"><canvas id="atlas" data-map aria-label="Trail map"></canvas><div class="tools">'+button('in','Zoom +')+button('out','Zoom −')+button('fit','Fit all')+'</div><div id="chosen" class="stack"></div></section>'+
+ '<div class="row">Time target<input type="range" id="goal" aria-label="Target time in seconds" min="60" max="1800" step="30" value="'+goal+'"><b id="clock">'+clock(goal)+'</b></div><p class="sub">Mapped segments only. Targets are for comparison. Always check posted signs and closures.</p>'+
+ '<input type="search" id="search" placeholder="Find a trail" aria-label="Find a trail"><div id="results" class="list"></div>','trails')
+ const el=$('#atlas')
+ $('#mountain').onchange=e=>{resort=e.target.value;level='';query='';chosen=null;z=1;pan=[0,0];browse()}
+ $('#level').onchange=e=>{level=e.target.value;chosen=null;z=1;pan=[0,0];draw()}
+ $('#goal').oninput=e=>{goal=+e.target.value;$('#clock').textContent=clock(goal);draw()}
+ $('#search').value=query
+ $('#search').oninput=e=>{query=e.target.value;list()}
+ const all=trails.filter(t=>t.resort===resort)
+ function list(){
+  const rows=all.filter(t=>(!level||t.level===level)&&t.name.toLowerCase().includes(query.toLowerCase()))
+  $('#results').innerHTML='<span class="eyebrow">'+rows.length+' segments</span>'+rows.map(t=>row('pick:'+trails.indexOf(t),t.name,marker(t)+' · '+miles(t.length)+' mi · '+fmt(t.drop*3.28)+' ft drop')).join('')
+ }
+ draw=()=>{
+  const lines=all.map(t=>({pts:t.points,trail:t,color:level&&t.level!==level?'#263c4c':levels[t.level]?.[1]||blue,width:2}))
+  if(chosen)lines.push({pts:chosen.points,color:orange,width:5,trail:chosen})
+  mapHits=strokeMap(el,lines,(c,xy)=>{
+   if(chosen)for(const [p,s] of [[chosen.points[0],'Start'],[chosen.points.at(-1),'End']]){
+    const a=xy(p);dot(c,a,'white');c.fillStyle='white';c.fillText(s,Math.max(3,Math.min(c.canvas.clientWidth-32,a[0]-12)),a[1]-10)
+   }
+  },z,pan)
+  const t=chosen
+  $('#chosen').innerHTML=t?'<h2>'+text(t.name)+'</h2><span class="sub">'+marker(t)+'</span>'+stats(['Distance',miles(t.length),'mi'],['Drop',fmt(t.drop*3.28084),'ft'],['Pitch',fmt(t.pitch),'°'])+'<canvas class="profile" id="height" aria-label="Elevation profile"></canvas><p>Trail average for '+clock(goal)+' · '+mph(t.length/goal)+' mph</p>':'<p>Tap a trail or choose one below. Drag the map to pan after zooming.</p>'
+  if(t){
+   const {c,w,h}=canvas($('#height')),alt=t.points.map(p=>p.alt),hi=Math.max(...alt),lo=Math.min(...alt)
+   let prev
+   t.points.forEach((p,i)=>{const a=[10+t.s[i]/t.length*(w-20),13+(hi-p.alt)/Math.max(1,hi-lo)*(h-26)];if(prev)line(c,prev,a,mint,3);prev=a})
+  }
+  list()
+ }
+ let origin
+ el.onpointerdown=e=>{origin=[e.clientX,e.clientY,...pan];el.setPointerCapture(e.pointerId)}
+ el.onpointermove=e=>{if(!origin||z===1)return;pan=[Math.max(-el.clientWidth*z/2,Math.min(el.clientWidth*z/2,origin[2]+e.clientX-origin[0])),Math.max(-el.clientHeight*z/2,Math.min(el.clientHeight*z/2,origin[3]+e.clientY-origin[1]))];draw()}
+ el.onpointercancel=()=>origin=null
+ el.onpointerup=e=>{
+  const drag=origin&&Math.hypot(e.clientX-origin[0],e.clientY-origin[1])>8;origin=null
+  if(drag)return
+  const box=el.getBoundingClientRect(),x=e.clientX-box.left,y=e.clientY-box.top
+  let near=16;chosen=null
+  for(const {a,b,trail} of mapHits){
+   if(level&&level!==trail.level)continue
+   const dx=b[0]-a[0],dy=b[1]-a[1],u=x-a[0],v=y-a[1],k=Math.min(1,Math.max(0,(u*dx+v*dy)/Math.max(.001,dx*dx+dy*dy)))
+   const d=Math.hypot(u-k*dx,v-k*dy)
+   if(d<near){near=d;chosen=trail}
+  }
+  draw()
+ }
+ draw()
+}
+function historyView(){
+ const years=[...new Set(runs.map(season))].sort((a,b)=>b-a)
+ if(!years.includes(+year))year=years[0]
+ const all=runs.filter(r=>season(r)===+year)
+ if(!all.some(r=>r.trailID===filter))filter=''
+ const entries=all.filter(r=>!filter||r.trailID===filter),reports=entries.map(review)
+ const rated=reports.filter(r=>r.score!=null),scores=rated.map(r=>r.score),sym=reports.map(r=>r.symmetry).filter(Number.isFinite)
+ show('<div class="eyebrow">July to June · Eastern time</div><h1>Your season</h1>'+
+ (runs.length?'<div class="row"><select id="year" aria-label="Season">'+years.map(y=>opt(y,y+'–'+(y+1),y===+year)).join('')+'</select><select id="filter" aria-label="Trail">'+opt('','All trails',!filter)+trails.filter(t=>all.some(r=>r.trailID===t.id)).map(t=>opt(t.id,t.name+' · '+t.resort,t.id===filter)).join('')+'</select></div>'+
+ '<section class="card"><h2>Season bests</h2>'+stats(['Rhythm',scores.length?Math.max(...scores):'—','/100'],['Symmetry',sym.length?Math.max(...sym):'—','%'],['Longest',miles(Math.max(0,...reports.filter(q=>q.eligible).map(q=>q.meters))),'mi'])+
+ (rated.length>1?'<canvas class="profile" id="trend" aria-label="Rhythm over time"></canvas><small>'+fmt(scores.at(-1))+' → '+fmt(scores[0])+' rhythm points from first to latest scored run</small>':'<small>Two scored runs unlock your rhythm trend.</small>')+'</section>'+
+ '<div class="list">'+entries.map((r,i)=>row('run:'+runs.indexOf(r),name(r),date(r)+' · '+clock(r.stopped-r.started),fmt(reports[i].score))).join('')+'</div>'+button('backup','Save a private backup'):'<section class="card"><h2>Start with one descent</h2><p>Import a saved run to track timing, symmetry and distance here. Sample runs stay separate.</p></section>')+
+ button('import','Import a run or backup','primary')+button('scan','Scan watch replay')+'<small>Stored only in this browser or Home Screen app. Back up before clearing data, removing the app or switching browsers.</small>','season')
+ if($('#year'))$('#year').onchange=e=>{year=+e.target.value;filter='';historyView()}
+ if($('#filter'))$('#filter').onchange=e=>{filter=e.target.value;historyView()}
+ if($('#trend')){draw=()=>{const {c,w,h}=canvas($('#trend'));let prev
+ scores.slice().reverse().forEach((s,i)=>{const a=[10+(w-20)*i/(scores.length-1),10+(h-20)*(100-s)/100];if(prev)line(c,prev,a,mint,2);dot(c,a,mint,4);prev=a})};draw()}
+}
+function popup(html){
+ dialog.innerHTML='<div class="stack"><div class="row"><h2>ArcLine</h2>'+button('close','×','circle')+'</div>'+html+'</div>'
+ if(!dialog.open)dialog.showModal()
+}
+function guide(){
+ popup('<h3>Add to your iPhone</h3><p>Open this page in Safari. Choose Share → Add to Home Screen → Open as Web App. Open it once while online before leaving for the mountain.</p><h3>Bring in a run</h3><ol><li>On your watch record one descent, stop and save. Sync with Garmin Connect.</li><li>In Safari open the activity on <a href="https://connect.garmin.com/modern/activities" target="_blank" rel="noopener">Garmin Connect</a>. Use the gear menu and Export Original or Export to GPX. Request the desktop website if needed.</li><li>Open this app and choose Import. Select the downloaded ZIP, FIT, GPX, TCX or ArcLine backup in Files.</li></ol><p>Original FIT preserves the most sensor data. GPS estimates path change, not ski-edge angle. This web app reviews saved runs and has no live Bluetooth connection.</p><h3>Privacy</h3><p>Files and camera frames are processed here. No tracks, pulse data or photos are uploaded. GitHub Pages serves the app files. Use Season to save a private backup. It contains unencrypted location and pulse data.</p>'+button('update','Check for updates'))
+}
+function database(){
+ return new Promise((resolve,reject)=>{
+  const op=indexedDB.open('arcline-ski-v1',1)
+  op.onupgradeneeded=()=>op.result.createObjectStore('runs',{keyPath:'id'})
+  op.onsuccess=()=>resolve(op.result);op.onerror=()=>reject(op.error)
+ })
+}
+async function save(batch){
+ if(!db)throw Error('Device storage unavailable. Open in Safari with storage enabled.')
+ const fresh=batch.filter(r=>!runs.some(x=>x.id===r.id))
+ for(const r of fresh){
+  if(!trailOf(r))r.trailID=match(trails,r.data)?.id||null
+  if(!r.goal)r.goal=goal
+ }
+ await new Promise((resolve,reject)=>{
+  const tx=db.transaction('runs','readwrite')
+  tx.oncomplete=resolve;tx.onabort=()=>reject(Error('Storage full or unavailable. Keep your original file.'))
+  fresh.forEach(r=>tx.objectStore('runs').put(r))
+ })
+ runs=await readRuns()
+ openRun(runs.find(x=>x.id===batch[0].id))
+ notice(fresh.length?'Saved on this device · '+fresh.length+' new run'+(fresh.length>1?'s':''):'Already saved. No duplicate added.')
+}
+function readRuns(){
+ return new Promise((resolve,reject)=>{
+  const op=db.transaction('runs').objectStore('runs').getAll()
+  op.onsuccess=()=>resolve(op.result.sort((a,b)=>b.started-a.started));op.onerror=()=>reject(op.error)
+ })
+}
+$('#file').onchange=async e=>{
+ const files=Array.from(e.target.files);e.target.value='';if(!files.length)return
+ try{
+  notice('Reading files on this device…')
+  const batch=[]
+  if(files.reduce((a,b)=>a+b.size,0)>64*1024*1024)throw Error('Select up to 64 MB at a time.')
+  for(const file of files){
+   const imported=await parseFile(file.name,await file.arrayBuffer())
+   for(const r of imported){if(!/\.json$/i.test(file.name))r.goal=goal;if(!batch.some(x=>x.id===r.id))batch.push(r)}
+  }
+  await save(batch)
+ }catch(e){notice('Could not import. Choose one recorded activity with timed GPS or a valid ArcLine backup. '+String(e.message).slice(0,105))}
+}
+function backup(){
+ const blob=new Blob([JSON.stringify({format:'ArcLineWeb/1',runs})],{type:'application/json'})
+ const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download='ArcLine-Web-'+new Date().toISOString().slice(0,10)+'.json'
+ document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),30000)
+}
+let scanSession=0
+async function scan(){
+ const id=++scanSession
+ popup('<h3>Scan watch replay</h3><p>After saving, tap Scan on a compatible ArcLine watch build. Center the watch and hold still as the codes cycle. Keep the display private.</p><video autoplay muted playsinline></video><div id="read" role="status">Opening camera…</div>'+button('import','Import a file instead'))
+ let stream,timer
+ stopCamera=()=>{scanSession++;clearTimeout(timer);stream?.getTracks().forEach(t=>t.stop())}
+ try{
+  stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:'environment'},width:{ideal:1280}},audio:false})
+  if(id!==scanSession){stream.getTracks().forEach(t=>t.stop());return}
+  const v=$('video'),status=$('#read'),canvas=document.createElement('canvas'),ctx=canvas.getContext('2d',{willReadFrequently:true}),frames=new Frames()
+  v.srcObject=stream;await v.play();status.textContent='Waiting for ArcLine codes…'
+  canvas.width=canvas.height=600
+  async function tick(){
+   if(id!==scanSession)return
+   if(v.readyState>=2){
+    const d=Math.min(v.videoWidth,v.videoHeight)
+    ctx.drawImage(v,(v.videoWidth-d)/2,(v.videoHeight-d)/2,d,d,0,0,600,600)
+    const qr=readQR(ctx.getImageData(0,0,600,600).data,600,600,{inversionAttempts:'dontInvert'})
+    if(qr)try{
+     const result=frames.add(qr.binaryData)
+     if(result)status.textContent=result.received+' / '+result.count+' frames received'
+     if(result?.run){dialog.close();await save([result.run]);return}
+    }catch(err){dialog.close();notice('Scan incomplete. Keep the original and import its FIT file.');return}
+   }
+   timer=setTimeout(tick,70)
+  }
+  tick()
+ }catch(e){stopCamera();if($('#read'))$('#read').textContent='Camera unavailable. Allow camera access or import a file instead.'}
+}
+dialog.onclose=()=>{stopCamera?.();stopCamera=null}
+document.onvisibilitychange=()=>{if(document.hidden){pause();if(stopCamera)dialog.close()}}
+window.onresize=()=>draw()
+const actions={
+ home,trails:browse,season:historyView,guide,close:()=>dialog.close(),backup,scan,play,
+ import:()=>{dialog.close();$('#file').click()},
+ sample:()=>openRun(sample(trails.find(t=>t.resort==='Bear Creek'&&t.name==='Broadway'))),
+ closeSample:home,prev:()=>selectTurn(selected-1),next:()=>selectTurn(selected+1),
+ rate:()=>{playbackSpeed=playbackSpeed>=16?1:playbackSpeed*2;$('#rate').textContent=playbackSpeed+'×'},
+ best:()=>{pause();const b=report.best;selectTurn(b.start);range=[head,report.data[report.turns[b.end].b].t-current.started];playbackSpeed=1;$('#rate').textContent='1×';window.scrollTo(0,0);play()},
+ in:()=>{z=Math.min(16,z*1.7);draw()},out:()=>{z=Math.max(1,z/1.7);pan=pan.map(a=>a/1.7);if(z===1)pan=[0,0];draw()},fit:()=>{z=1;pan=[0,0];draw()},
+ pick:i=>{chosen=trails[i];pan=[0,0];z=1;draw();window.scrollTo(0,0)},run:i=>openRun(runs[i]),
+ update:async()=>{dialog.close();try{const reg=await navigator.serviceWorker.getRegistration();await reg.update();notice(reg.installing||reg.waiting?'An update is being prepared.':'You have the current release.')}catch{notice('Connect to the internet to check for updates.')}},
+ refresh:()=>navigator.serviceWorker.getRegistration().then(r=>r.waiting?.postMessage('activate'))
+}
+document.addEventListener('click',e=>{const key=e.target.closest('[data-action]')?.dataset.action;if(key){const [a,i]=key.split(':');actions[a]?.(+i)}})
+async function boot(){
+ if('serviceWorker' in navigator){
+  const controlled=!!navigator.serviceWorker.controller
+  navigator.serviceWorker.oncontrollerchange=()=>{if(controlled)location.reload()}
+  navigator.serviceWorker.register('./sw.js',{updateViaCache:'none'}).then(reg=>{
+   const check=()=>{if(reg.waiting&&navigator.serviceWorker.controller)$('#updates').innerHTML=button('refresh','Update available · Reload ArcLine','wide')}
+   check();reg.onupdatefound=()=>{if(reg.installing)reg.installing.onstatechange=check}
+   navigator.serviceWorker.ready.then(()=>$('#status').textContent='Offline ready · Web 1.0')
+   window.addEventListener('online',()=>reg.update().catch(()=>{}))
+  }).catch(()=>$('#status').textContent='Offline cache unavailable')
+ }
+ try{
+  const res=await fetch('./trails.json');trails=(await res.json()).map(prepare)
+  try{db=await database();runs=await readRuns()}catch{db=null}
+  home()
+  if(!db)notice('Local storage unavailable. Use Safari with storage enabled to save activities.')
+ }catch{notice('Open ArcLine online once to load mountain data.');app.innerHTML=button('retry','Retry');actions.retry=()=>location.reload()}
+}
+boot()

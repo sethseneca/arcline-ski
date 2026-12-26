@@ -1,0 +1,212 @@
+import {Fit,unzipSync} from './codecs.mjs'
+const rad=Math.PI/180
+const valid=(x,a,b)=>Number.isFinite(x)&&x>=a&&x<=b
+const check=(ok,s='Invalid file or incomplete GPS data.')=>{if(!ok)throw Error(s)}
+export const mean=a=>a.length?a.reduce((s,x)=>s+x,0)/a.length:null
+export const vector=(p,q)=>[(q.lon-p.lon)*111320*Math.cos(p.lat*rad),(q.lat-p.lat)*111320]
+export const distance=(p,q)=>Math.hypot(...vector(p,q))
+export const step=(p,q)=>q.t>p.t&&q.t-p.t<=3.5&&distance(p,q)<50*(q.t-p.t)
+export function prepare(t){
+ const points=t.path.map(([lon,lat,alt])=>({lon,lat,alt})),s=[0]
+ for(let i=1;i<points.length;i++)s.push(s[i-1]+distance(points[i-1],points[i]))
+ const length=s.at(-1),drop=points[0].alt-points.at(-1).alt
+ return {...t,points,s,length,drop,pitch:Math.atan2(drop,length)/rad}
+}
+export function project(trail,p){
+ let offset=Infinity,along=0
+ for(let i=1;i<trail.points.length;i++){
+  const a=trail.points[i-1],[x,y]=vector(a,trail.points[i]),[u,v]=vector(a,p)
+  const f=Math.min(1,Math.max(0,(u*x+v*y)/Math.max(.001,x*x+y*y))),d=Math.hypot(u-x*f,v-y*f)
+  if(d<offset){offset=d;along=trail.s[i-1]+f*(trail.s[i]-trail.s[i-1])}
+ }
+ return {offset,along}
+}
+export function match(trails,points){
+ const sample=points.filter((p,i)=>i%Math.ceil(points.length/18)===0)
+ const scores=[]
+ for(const trail of trails){
+  if(distance(trail.points[0],sample[0])>trail.length+100)continue
+  const hits=sample.map(p=>project(trail,p)).filter(q=>q.offset<40)
+  if(hits.length<sample.length*.75||hits.at(-1).along-hits[0].along<25)continue
+  scores.push({trail,score:mean(hits.map(q=>q.offset))+50*(1-hits.length/sample.length)})
+ }
+ scores.sort((a,b)=>a.score-b.score)
+ return scores.length>1&&scores[1].score-scores[0].score<4?null:scores[0]?.trail
+}
+export function pitch(t,p){
+ if(!t)return null
+ const {offset,along}=project(t,p)
+ if(offset>40)return null
+ let a=0,b=t.s.length-1
+ while(a<b-1&&t.s[a+1]<=along-25)a++
+ while(b>a+1&&t.s[b-1]>=along+25)b--
+ return Math.atan2(t.points[a].alt-t.points[b].alt,t.s[b]-t.s[a])/rad
+}
+function rhythm(a){const avg=mean(a.map(t=>t.seconds));return Math.round(100*Math.max(0,1-mean(a.map(t=>Math.abs(t.seconds-avg)))/avg))}
+export function review(run){
+ const data=run.data.map(p=>({...p})),turns=[]
+ let meters=0,peak=0,block=[],breaks=0
+ function finish(){
+  const group=block;block=[]
+  if(group.length<3)return
+  let start=0,extreme=0,dir=0
+  const h=group.map(x=>x.h)
+  function emit(k){
+   const a=group[start].i,b=group[k].i,angle=h[k]-h[start],seconds=data[b].t-data[a].t
+   if(!valid(seconds,.85,18)||!valid(Math.abs(angle),25,200))return
+   let steps=0
+   for(let i=start;i<k;i++)if(Math.abs(h[i+1]-h[i])>4)steps++
+   if(steps<2){
+    let prev=0,reversals=0
+    for(let i=Math.max(0,start-3);i<Math.min(h.length-1,k+3);i++){
+     const d=h[i+1]-h[i]
+     if(Math.abs(d)<=12)continue
+     if(d*prev<0)reversals++
+     prev=d
+    }
+    if(Math.abs(angle)<36||reversals<2||group.length<5)return
+   }
+   const length=data[b].meters-data[a].meters
+   if(length<=4||length/seconds<=2.5)return
+   const sparse=steps<2||b-a<2||seconds/(b-a)>1.6
+   const pulse=mean(data.slice(a,b+1).map(x=>x.hr).filter(Number.isFinite))
+   const index=turns.length
+   for(let j=a;j<b;j++)data[j].turn=index
+   turns.push({a,b,angle,seconds,sparse,length,pulse,radius:length/Math.abs(angle*rad),index})
+  }
+  for(let i=1;i<h.length;i++){
+   if(!dir){if(Math.abs(h[i]-h[start])>=12){dir=Math.sign(h[i]-h[start]);extreme=i}}
+   else if((h[i]-h[extreme])*dir>=0)extreme=i
+   else if((h[extreme]-h[i])*dir>=13){emit(extreme);start=extreme;extreme=i;dir=-dir}
+  }
+  if(extreme>start)emit(extreme)
+ }
+ data.forEach((p,i)=>{
+  const prev=data[i-1];p.meters=meters
+  if(prev){
+   if(!step(prev,p)){finish();p.gap=true;breaks++;return}
+   const d=distance(prev,p)
+   p.speed??=d/(p.t-prev.t)
+   if(p.speed>=1)meters+=d
+   p.meters=meters
+   if(p.course==null&&d>3)p.course=Math.atan2(...vector(prev,p))/rad
+  }
+  if(valid(p.speed,0,50))peak=Math.max(peak,p.speed)
+  if(p.course==null||!(p.speed>2.5)){finish();return}
+  const old=block.at(-1)?.h??p.course,diff=Math.atan2(Math.sin((p.course-old)*rad),Math.cos((p.course-old)*rad))/rad
+  if(Math.abs(diff)>95)finish()
+  block.push({i,h:block.length?old+diff:p.course})
+ })
+ finish()
+ const clear=turns.filter(x=>!x.sparse),avg=mean(clear.map(x=>x.seconds))
+ const side=d=>clear.filter(x=>x.angle*d>0).map(x=>x.seconds)
+ const left=side(-1),right=side(1),l=mean(left),r=mean(right)
+ const eligible=!run.interrupted&&(run.expectedSamples==null||run.expectedSamples===data.length)
+ const symmetry=eligible&&left.length>=2&&right.length>=2?Math.round(100*Math.min(l,r)/Math.max(l,r)):null
+ const score=eligible&&clear.length>=4?rhythm(clear):null
+ let best=null
+ if(score!==null)for(let i=3;i<turns.length;i++){
+  const a=turns.slice(i-3,i+1)
+  if(a.some((x,j)=>x.sparse||(j&&(x.a!==a[j-1].b||x.angle*a[j-1].angle>=0))))continue
+  const grade=rhythm(a),duration=data[a[3].b].t-data[a[0].a].t
+  if(!best||grade>best.grade||(grade===best.grade&&duration>best.duration))best={start:i-3,end:i,grade,duration}
+ }
+ const pulse=mean(data.map(p=>p.hr).filter(Number.isFinite))
+ return {data,turns,clear,avg,score,symmetry,l,r,meters,peak,pulse,best,breaks,eligible}
+}
+export function sample(t,cadence=6){
+ const data=[]
+ for(let i=0;i<=Math.floor(t.length/8);i++){
+  const s=i*8,k=t.s.findIndex(n=>n>s),j=k<0?t.s.length-1:k
+  const a=t.points[j-1],b=t.points[j],[x,y]=vector(a,b),len=Math.hypot(x,y)||1,q=(s-t.s[j-1])/len
+  const phase=i*Math.PI/cadence,offset=10*Math.sin(phase)
+  data.push({t:i,lat:a.lat+(b.lat-a.lat)*q-offset*x/len/111320,lon:a.lon+(b.lon-a.lon)*q+offset*y/len/84500,
+   alt:a.alt+(b.alt-a.alt)*q,speed:8+1.5*Math.abs(Math.cos(phase)),course:(360+(Math.atan2(x,y)+Math.atan(10*Math.PI/(8*cadence)*Math.cos(phase)))/rad)%360,hr:126+Math.trunc(10*Math.sin(phase/4))})
+ }
+ return {id:'sample',sample:true,started:0,stopped:data.at(-1).t,trailID:t.id,data,goal:300}
+}
+export function normalize(x){
+ check(Array.isArray(x.data)&&x.data.length>=2&&x.data.length<=86401,'Select a single run with at least two timed GPS points.')
+ const data=[]
+ for(const p of x.data){
+  check(valid(p.t,946684800,4102444800)&&valid(p.lat,-90,90)&&valid(p.lon,-180,180))
+  if(data.length&&p.t===data.at(-1).t)continue
+  check(!data.length||p.t>data.at(-1).t,'Timestamps are out of order. Choose a single activity.')
+  const q={t:p.t,lat:p.lat,lon:p.lon}
+  for(const [key,a,b] of [['speed',0,50],['course',0,360],['alt',-500,10000],['hr',25,250]])if(valid(p[key],a,b))q[key]=p[key]
+  data.push(q)
+ }
+ const started=x.started??data[0].t,stopped=x.stopped??data.at(-1).t
+ check(data.length>=2&&valid(started,946684800,data[0].t)&&valid(stopped,data.at(-1).t-1,started+86400)&&stopped>started)
+ const id=[started,Math.round(data[0].lat*1e5),Math.round(data[0].lon*1e5)].join('-')
+ return {id,data,started,stopped,goal:valid(x.goal,60,1800)?x.goal:300,trailID:typeof x.trailID==='string'?x.trailID.slice(0,100):null,interrupted:!!x.interrupted,expectedSamples:valid(x.expectedSamples,0,86401)?x.expectedSamples:null}
+}
+function xml(s){
+ check(!/<!doctype|<!entity/i.test(s))
+ const doc=new DOMParser().parseFromString(s,'application/xml')
+ check(!doc.querySelector('parsererror'))
+ const child=(p,key)=>p.getElementsByTagNameNS('*',key)[0]?.textContent.trim()
+ const num=v=>v!=null&&v!==''?Number(v):undefined
+ const data=[...doc.getElementsByTagNameNS('*','trkpt')].map(p=>({lat:num(p.getAttribute('lat')),lon:num(p.getAttribute('lon')),t:Date.parse(child(p,'time'))/1000,alt:num(child(p,'ele')),hr:num(child(p,'hr')),speed:num(child(p,'speed')),course:num(child(p,'course'))}))
+ if(!data.length)for(const p of doc.getElementsByTagNameNS('*','Trackpoint')){
+  const lat=num(child(p,'LatitudeDegrees')),lon=num(child(p,'LongitudeDegrees'))
+  if(lat==null||lon==null)continue
+  data.push({lat,lon,t:Date.parse(child(p,'Time'))/1000,alt:num(child(p,'AltitudeMeters')),speed:num(child(p,'Speed')),hr:num(child(p,'Value'))})
+ }
+ return normalize({data})
+}
+export async function parseFile(name,bytes){
+ check(bytes.byteLength<=64*1024*1024,'Select a file under 64 MB.')
+ if(/\.zip$/i.test(name)){
+  let total=0
+  const files=unzipSync(new Uint8Array(bytes),{filter:e=>{
+   if(!/\.(fit|tcx|gpx)$/i.test(e.name)||e.name.includes('__MACOSX'))return false
+   total+=e.originalSize;check(total<=24*1024*1024,'Choose the individual FIT file instead.')
+   return true
+  }})
+  check(Object.keys(files).length===1,'Choose a ZIP with one activity, or unzip and select a single FIT file.')
+  const [file,buf]=Object.entries(files)[0]
+  return parseFile(file,buf.slice().buffer)
+ }
+ if(/\.fit$/i.test(name)){
+  const fit=await new Fit({force:false,mode:'list'}).parseAsync(bytes)
+  const data=(fit.records||[]).filter(p=>Number.isFinite(p.position_lat)&&Number.isFinite(p.position_long)).map(p=>({
+   t:new Date(p.timestamp).getTime()/1000,lat:p.position_lat,lon:p.position_long,hr:p.heart_rate,alt:p.enhanced_altitude??p.altitude,speed:p.enhanced_speed??p.speed
+  }))
+  return [normalize({data})]
+ }
+ const s=new TextDecoder().decode(bytes)
+ if(/^\s*</.test(s))return [xml(s)]
+ const json=JSON.parse(s)
+ check(['ArcLine/1','ArcLineWeb/1'].includes(json.format)&&Array.isArray(json.runs),'Choose an ArcLine backup or a Garmin activity file.')
+ const result=json.runs.filter(r=>r.data?.length>=2).map(normalize)
+ check(result.length,'This backup contains no recorded tracks.')
+ return result
+}
+
+// Frames are grouped by start time, duration and sample count. Accept only complete runs.
+export class Frames {
+ packets=new Map()
+ add(bytes){
+  const d=new DataView(Uint8Array.from(bytes).buffer)
+  if(d.byteLength<13||d.getUint16(0)!==0x414c||d.getUint8(2)!==49)return
+  const started=d.getUint32(3),elapsed=d.getUint16(7),n=d.getUint16(9),idx=d.getUint16(11)
+  const key=[started,elapsed,n].join('-'),count=Math.ceil(n/11)
+  if(n<2||n>1800||idx>=count||d.byteLength!==13+17*Math.min(11,n-11*idx))return
+  if(this.key&&this.key!==key)return
+  this.key=key
+  const data=[]
+  for(let i=13;i<d.byteLength;i+=17){
+   const hr=d.getUint8(i+16),course=d.getUint16(i+14),alt=d.getInt16(i+10),speed=d.getUint16(i+12)
+   data.push({t:started+d.getUint16(i),lat:d.getInt32(i+2)/1e6,lon:d.getInt32(i+6)/1e6,
+     alt:alt===-32768?null:alt/10,speed:speed===65535?null:speed/100,course:course===65535?null:course,hr:hr||null})
+  }
+  this.packets.set(idx,data)
+  const received=this.packets.size
+  if(received<count)return {received,count}
+  const points=Array.from({length:count},(_,i)=>this.packets.get(i)).flat()
+  const run=normalize({started,stopped:started+elapsed,data:points,expectedSamples:n})
+  check(run.data.length===n)
+  return {received,count,run}
+ }
+}

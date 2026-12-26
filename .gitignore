@@ -1,0 +1,13 @@
+*
+!.gitignore
+!.nojekyll
+!index.html
+!styles.css
+!app.mjs
+!engine.mjs
+!codecs.mjs
+!sw.js
+!app.webmanifest
+!icon.png
+!trails.json
+!NOTICES.txt
