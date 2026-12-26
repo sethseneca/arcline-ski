@@ -67,10 +67,11 @@ function hero(){
   c.strokeStyle=color;c.lineWidth=width;c.stroke()
  }
  dot(c,[297,586],'white',38)
- mark('white',57,[[342,651],[438,694]])
- mark('white',31,[[405,702],[474,768]])
+ const suit=new Path2D('M330 676 C296 660 321 611 354 627 L441 670 C462 680 462 706 441 717 L331 764 L311 731 L371 696 Z')
+ c.fillStyle='white';c.fill(suit)
+ mark('white',32,[[367,724],[433,784]])
  mark(mint,19,[[218,843],[228,851],[240,855],[255,855],[272,850],[499,770]])
- mark('white',39,[[423,693],[320,748],[409,832]])
+ mark('white',39,[[320,748],[409,831]])
  mark(mint,16,[[266,873],[275,880],[288,884],[302,884],[318,879],[546,799]])
  c.restore()
 
@@ -361,7 +362,7 @@ async function boot(){
   navigator.serviceWorker.register('./sw.js',{updateViaCache:'none'}).then(reg=>{
    const check=()=>{if(reg.waiting&&navigator.serviceWorker.controller)$('#updates').innerHTML=button('refresh','Update available · Reload ArcLine','wide')}
    check();reg.onupdatefound=()=>{if(reg.installing)reg.installing.onstatechange=check}
-   navigator.serviceWorker.ready.then(()=>$('#status').textContent='Offline ready · Web 1.0.3')
+   navigator.serviceWorker.ready.then(()=>$('#status').textContent='Offline ready · Web 1.0.4')
    window.addEventListener('online',()=>reg.update().catch(()=>{}))
   }).catch(()=>$('#status').textContent='Offline cache unavailable')
  }
