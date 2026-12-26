@@ -20,7 +20,7 @@ h1,h2,h3,p{margin:0}h1{font-size:clamp(1.9rem,7vw,2.5rem);letter-spacing:-.055em
 .card,.hero,dialog{background:var(--card);border-radius:24px;padding:19px;border:1px solid #223b4e}
 .card,.hero{display:grid;gap:11px;grid-template-columns:minmax(0,1fr)}
 .hero{overflow:hidden;background:linear-gradient(160deg,#143753,#0c2031 80%);padding:24px 20px 18px;gap:12px}
-.hero canvas{height:185px;margin:-6px -20px;width:calc(100% + 40px)}
+.hero canvas{height:220px;margin:-6px -20px;width:calc(100% + 40px)}
 canvas{display:block;height:290px;border-radius:16px;background:#0a1d2b}
 .hero canvas{background:transparent}
 canvas[data-map]{height:335px;touch-action:none}

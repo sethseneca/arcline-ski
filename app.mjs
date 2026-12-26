@@ -48,11 +48,36 @@ function hero(){
   }
  }
  for(let i=0;i<9;i++){c.beginPath();c.moveTo(0,114+i*9);c.bezierCurveTo(w*.4,167+i*7,w*.67,80+i*11,w,130+i*8);c.strokeStyle='#79c9ef36';c.lineWidth=1;c.stroke()}
- c.beginPath();c.moveTo(w*.53,109);c.bezierCurveTo(w*.21,132,w*.88,124,w*.57,147);c.bezierCurveTo(w*.45,156,w*.22,150,w*.35,181);c.strokeStyle=mint;c.lineWidth=3;c.stroke();dot(c,[w*.53,109],'white',4)
+ // Parallel edges follow a single downhill line, widening into the foreground.
+ const track=new Path2D()
+ track.moveTo(w*.53,104)
+ track.bezierCurveTo(w*.48,106,w*.44,109,w*.44,115)
+ track.bezierCurveTo(w*.44,127,w*.65,121,w*.65,134)
+ track.bezierCurveTo(w*.65,149,w*.31,140,w*.31,153)
+ track.bezierCurveTo(w*.31,166,w*.74,144,w*.74,190)
+ track.bezierCurveTo(w*.74,198,w*.71,199,w*.675,203)
+ c.save();c.translate(0,3);c.strokeStyle='#55c9bd';c.lineWidth=.85;c.stroke(track);c.restore()
+ const edge=c.createLinearGradient(0,105,0,218)
+ edge.addColorStop(0,'#95efed');edge.addColorStop(1,mint)
+ c.strokeStyle=edge;c.lineWidth=1.75;c.stroke(track)
+ const scale=Math.min(w/360,h/220)*.137
+ c.save();c.translate(w*.675,203);c.scale(scale,scale);c.translate(-499,-770)
+ function mark(color,width,points){
+  c.beginPath();points.forEach(([x,y],i)=>i?c.lineTo(x,y):c.moveTo(x,y))
+  c.strokeStyle=color;c.lineWidth=width;c.stroke()
+ }
+ dot(c,[297,586],'white',38)
+ mark('white',57,[[342,651],[438,694]])
+ mark('white',36,[[438,694],[404,727],[461,771]])
+ mark(mint,19,[[218,843],[228,851],[240,855],[255,855],[272,850],[499,770]])
+ mark('white',39,[[423,693],[320,748],[409,832]])
+ mark(mint,16,[[266,873],[275,880],[288,884],[302,884],[318,879],[546,799]])
+ c.restore()
+
 }
 function home(){
  if(runs.length)return openRun(runs[0])
- show('<section class="hero"><div class="eyebrow">Downhill &nbsp; / &nbsp; Turn analysis</div><h1>Find your rhythm.</h1><canvas id="art" aria-label="Ski tracks winding down a ridge"></canvas><p>Review each turn, replay your line and find your steadiest stretch.</p>'+button('import','Import a run','primary wide')+button('scan','Scan watch replay','wide')+'</section>'+row('sample','Explore a sample run','Broadway · Bear Creek · 24 turns')+button('guide','How to get runs from Garmin','link')+'<p class="sub">Your runs stay on this device. Back them up before clearing site data.</p>')
+ show('<section class="hero"><div class="eyebrow">Downhill &nbsp; / &nbsp; Turn analysis</div><h1>Find your rhythm.</h1><canvas id="art" aria-label="A skier carving linked turns beneath the peaks"></canvas><p>Review each turn, replay your line and find your steadiest stretch.</p>'+button('import','Import a run','primary wide')+button('scan','Scan watch replay','wide')+'</section>'+row('sample','Explore a sample run','Broadway · Bear Creek · 24 turns')+button('guide','How to get runs from Garmin','link')+'<p class="sub">Your runs stay on this device. Back them up before clearing site data.</p>')
  draw=hero;draw()
 }
 function strokeMap(el,lines,overlay,zoom=1,pan=[0,0]){
@@ -287,7 +312,7 @@ function backup(){
 let scanSession=0
 async function scan(){
  const id=++scanSession
- popup('<h3>Scan watch replay</h3><p>After saving, tap Scan on a compatible ArcLine watch build. Center the watch and hold still as the codes cycle. Keep the display private.</p><video autoplay muted playsinline></video><div id="read" role="status">Opening camera…</div>'+button('import','Import a file instead'))
+ popup('<h3>Scan watch replay</h3><p>After saving, tap “Tap to scan GPS + HR” on the watch before starting another run or closing ArcLine. Hold the watch in the center until all codes arrive. Keep them private. If the watch has no scan option, use a Garmin export.</p><video autoplay muted playsinline></video><div id="read" role="status">Opening camera…</div>'+button('import','Import a file instead'))
  let stream,timer
  stopCamera=()=>{scanSession++;clearTimeout(timer);stream?.getTracks().forEach(t=>t.stop())}
  try{
@@ -331,12 +356,12 @@ const actions={
 document.addEventListener('click',e=>{const key=e.target.closest('[data-action]')?.dataset.action;if(key){const [a,i]=key.split(':');actions[a]?.(+i)}})
 async function boot(){
  if('serviceWorker' in navigator){
-  const controlled=!!navigator.serviceWorker.controller
-  navigator.serviceWorker.oncontrollerchange=()=>{if(controlled)location.reload()}
+  let controlled=!!navigator.serviceWorker.controller
+  navigator.serviceWorker.oncontrollerchange=()=>{if(controlled)location.reload();else controlled=true}
   navigator.serviceWorker.register('./sw.js',{updateViaCache:'none'}).then(reg=>{
    const check=()=>{if(reg.waiting&&navigator.serviceWorker.controller)$('#updates').innerHTML=button('refresh','Update available · Reload ArcLine','wide')}
    check();reg.onupdatefound=()=>{if(reg.installing)reg.installing.onstatechange=check}
-   navigator.serviceWorker.ready.then(()=>$('#status').textContent='Offline ready · Web 1.0')
+   navigator.serviceWorker.ready.then(()=>$('#status').textContent='Offline ready · Web 1.0.2')
    window.addEventListener('online',()=>reg.update().catch(()=>{}))
   }).catch(()=>$('#status').textContent='Offline cache unavailable')
  }
