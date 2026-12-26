@@ -66,3 +66,15 @@ video{background:black;aspect-ratio:1;object-fit:cover;border-radius:18px}
 #clip+.row{scroll-margin-top:calc(14px + env(safe-area-inset-top))}
 
 .sync-state:empty{display:none}.sync-state{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:6px 18px;color:#acc9d6;font-size:.8rem;background:#0b2130}.sync-state button{font-size:.82rem;padding:.35rem;color:#72f7cf}
+
+/* Lift-ride coaching: keep the actionable recap close to live status. */
+.live-session{gap:10px}.live-session .row,.lift-review .row{flex-wrap:wrap}
+.lift-chip{background:#17384a;border:1px solid #31586b;color:#bce6f6;border-radius:24px;padding:5px 10px;font-size:.72rem;font-weight:650;line-height:1.2}
+.lift-review{border-color:#3b716e;background:linear-gradient(150deg,#123838,#102537 58%);gap:15px}
+.lift-review h1{font-size:clamp(1.75rem,7vw,2.2rem)}
+.lift-metrics .stats{grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.lift-metrics .stats>div{background:#0c2231;border:1px solid #294757;padding:12px;border-radius:14px}
+.lift-metrics .stats strong{font-size:clamp(1.22rem,5.5vw,1.7rem)}
+.lift-cue{background:#123d39;border:1px solid #397268;border-radius:16px;padding:15px;display:grid;gap:8px}
+.lift-cue p{color:var(--text,#edf9ff);font-size:1.04rem;line-height:1.45}
+.lift-trend{border-left:3px solid var(--mint);padding:4px 10px;color:var(--muted);font-size:.88rem}

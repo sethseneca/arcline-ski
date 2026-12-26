@@ -1,4 +1,4 @@
-import {prepare,match,pitch,review,breakdown,comparisons,replaySections,project,cursor,sample,parseFile,Frames,complete,restoreRuns,mean,vector} from './engine.mjs'
+import {prepare,match,pitch,review,breakdown,comparisons,replaySections,liveDescentReview,liftCoaching,project,cursor,sample,parseFile,Frames,complete,restoreRuns,mean,vector} from './engine.mjs'
 import {pairPrivate,startPrivate,readPairing} from './private-sync.mjs'
 import {readQR} from './codecs.mjs'
 const $=s=>document.querySelector(s), app=$('#app'),dialog=$('#dialog')
@@ -19,7 +19,7 @@ const notice=s=>{$('#notice').textContent=s;if(s)window.scrollTo(0,0)}
 let trails=[],runs=[],db,current,report,other,chosen,draw=()=>{},stopCamera,frame,selected=0,view='home',resort='Bear Creek',level='',query='',year='',filter='',goal=300
 let pendingImports=0,reloadPending=false
 const PRIVATE_ENDPOINT='https://arcline-private-sync.sethseneca.workers.dev/inbox'
-let privateStop=null, privatePaired=false, currentSync=null, privateSignature='', privateNotice=''
+let privateStop=null, privatePaired=false, currentSync=null, privateSignature='', privateNotice='',liveConnectionIssue=false,liveCacheSession=null
 function syncBadge(message,action=''){
  const el=$('#private-sync-state');if(!el)return
  el.innerHTML='<span>'+text(message)+'</span>'+(action?button(action,action==='syncLive'?'View live run':'Set up sync','link'):'')
@@ -33,16 +33,41 @@ async function privateSavePair(){
  try{await pairPrivate(code,PRIVATE_ENDPOINT);dialog.close();await privateBoot();notice('Private sync connected. Start on your Garmin.')}
  catch{const status=$('#pair-result');if(status)status.textContent='Could not connect. Check the private code and internet connection.'}
 }
+const liveReviewCache=new Map()
+function liveAge(p){
+ if(!p)return 'No GPS data yet'
+ const age=Math.max(0,Math.round(Date.now()/1000-p.t))
+ return age<5?'Just updated':age<60?'Updated '+age+'s ago':'Updated '+Math.floor(age/60)+'m ago'
+}
+function liftCard(recap,delayed){
+ const {latest,previous,count}=recap
+ if(!latest)return '<section class="card lift-review"><div class="eyebrow">Between runs</div><h2>Your first descent</h2><p>'+text(liftCoaching(null,null))+'</p><small>Record once for the entire day; do not stop for reviews.</small></section>'
+ const change=(previous?.rhythm!=null&&latest.rhythm!=null)?latest.rhythm-previous.rhythm:null
+ const trend=change==null?'': '<div class="lift-trend">'+text((change>0?'+':'')+change+' rhythm points vs. your previous run on this trail')+'</div>'
+ return '<section class="card lift-review" aria-label="Most recent completed descent"><div class="row"><div class="eyebrow">Between runs</div><span class="lift-chip">'+(delayed?'Last received':'Descent '+count)+'</span></div><h1>'+text(latest.trailName||'Last descent')+'</h1><p>'+clock(latest.duration)+' · '+(latest.reliable?'GPS-estimated review':'GPS gaps · limited data')+'</p><div class="lift-cue"><div class="eyebrow">Try next run</div><p>'+text(liftCoaching(latest,previous))+'</p></div>'+
+ '<div class="lift-metrics">'+
+ stats(['Turn rhythm',fmt(latest.rhythm),'/100'],['Avg. turn',fmt(latest.avgTurn,1),'s'],['Moving average',mph(latest.meanSpeed),'mph'],['Clear turns',fmt(latest.turns)])+'</div>'+trend+
+ '<small>Review while stopped or safely riding the lift. GPS estimates your path and timing, not ski-edge angle.</small></section>'
+}
+function refreshLiveView(){
+ if(view==='live'&&!dialog.open)liveSyncView()
+}
 function liveSyncView(){
  if(!currentSync){home();return}
- const g=currentSync,p=g.data.at(-1),r={started:g.started,stopped:p?.t||g.started,data:g.data,goal},t=p?match(trails,r.data):null
- const delayed=!p||Date.now()/1000-p.t>18,active=!delayed&&!g.pending
- // Avoid re-running full-day turn analysis for each new GPS batch; only display sensor summary and track.
- show('<section class="card"><div class="eyebrow">'+(g.pending?'Finishing sync':delayed?'Waiting for GPS or connection':'Recording on Garmin')+'</div><h1>'+text(t?.name||(p?'Your ski day':'Waiting for GPS'))+'</h1>'+stats(['Elapsed',clock(r.stopped-r.started)],['GPS points',g.data.length],['Speed',active&&p.speed>=0?mph(p.speed):'—','mph'],['Heart rate',active&&p.hr>=25?p.hr:'—','bpm'])+(g.data.length>1?'<canvas id="line" aria-label="Recorded GPS track"></canvas>':'')+'<p>Keep recording on the watch. The live view updates while this app is open and the phone is online.</p>'+button('history','Open saved runs')+'</section>','live')
+ const g=currentSync,p=g.data.at(-1),elapsed=p?.t-g.started||0
+ if(liveCacheSession!==g.started){liveReviewCache.clear();liveCacheSession=g.started}
+ const recap=liveDescentReview(g,trails,liveReviewCache)
+ const delayed=liveConnectionIssue||!p||Date.now()/1000-p.t>18,active=!delayed&&!g.pending
+ const scroll=view==='live'?window.scrollY:0,focused=view==='live'?document.activeElement?.dataset?.action:null
+ const stateLabel=g.pending?'Finishing sync':delayed?'Connection catching up':recap.onLift?'Lift ride · recording continues':'Recording on Garmin'
+ show('<section class="card live-session"><div class="row"><div class="eyebrow">'+text(stateLabel)+'</div><span class="lift-chip">'+text(liveAge(p))+'</span></div>'+stats(['Elapsed',clock(elapsed)],['Speed',active&&p.speed>=0?mph(p.speed):'—','mph'],['Heart rate',active&&p.hr>=25?p.hr:'—','bpm'])+'<small>'+ (delayed?'Showing the latest received data. Reconnect to catch up. Your watch keeps recording independently.':'Your watch keeps recording. No need to stop.')+'</small></section>'+liftCard(recap,delayed)+
+ (g.data.length>1?'<section class="card"><h2>Today’s track</h2><canvas id="line" aria-label="Recorded GPS track"></canvas><small>'+g.data.length+' received GPS points</small></section>':'')+button('history','Open saved runs')+button('syncHelp','My run is missing','link'),'live')
  if(g.data.length>1){draw=()=>strokeMap($('#line'),[{pts:g.data,color:mint,width:4}],(c,f)=>drawSkier(c,f(p)));draw()}
+ if(scroll)window.scrollTo(0,scroll)
+ if(focused){app.querySelector('button[data-action="'+focused+'"]')?.focus({preventScroll:true})}
 }
 async function privateBoot(){
- privateStop?.();privateStop=null
+ privateStop?.();privateStop=null;liveConnectionIssue=false
  if(!db){syncBadge('Private sync needs local storage');return}
  try{privatePaired=!!await readPairing();if(!privatePaired){syncBadge('Garmin · automatic sync not paired','syncPair');return}
  syncBadge('Garmin · ready to sync')
@@ -53,11 +78,12 @@ async function privateBoot(){
    return !!stored&&complete(stored)&&stored.stopped===r.stopped&&JSON.stringify(stored.data)===JSON.stringify(r.data)
   },
   progress(g,bad){
-   if(bad){syncBadge('Sync incomplete · keep your Garmin activity');return}
+   if(bad){liveConnectionIssue=true;privateSignature='';syncBadge('Sync incomplete · keep your Garmin activity',currentSync?'syncLive':'');refreshLiveView();return}
+   liveConnectionIssue=false
    const before=currentSync;currentSync=g
    if(g){const label=g.pending?'Garmin · finishing sync':Date.now()/1000-(g.data.at(-1)?.t??0)>18?'Garmin · catching up':'Garmin · recording';syncBadge(label,'syncLive');const sig=[g.started,g.data.length,g.pending,label].join();if(sig!==privateSignature&&view==='live'&&!dialog.open){liveSyncView();privateSignature=sig}}
    else {syncBadge(before?'Garmin · saved on this device':'Garmin · ready to sync');privateSignature='';if(before&&view==='live'&&!dialog.open)home()}
-  },failed(){syncBadge('Garmin · sync paused, will retry')}
+  },failed(){liveConnectionIssue=true;privateSignature='';syncBadge('Garmin · sync paused, will retry',currentSync?'syncLive':'');refreshLiveView()}
  })
  }catch{syncBadge('Garmin · setup unavailable','syncPair')}
 }
@@ -73,7 +99,7 @@ try{
 }catch{}
 function show(html,page='home'){
  cancelAnimationFrame(frame);frame=0;draw=()=>{};notice('')
- document.querySelectorAll('nav button').forEach(b=>b.setAttribute('aria-current',page===b.dataset.action?'page':'false'))
+ document.querySelectorAll('nav button').forEach(b=>b.setAttribute('aria-current',(page==='live'?'home':page)===b.dataset.action?'page':'false'))
  view=page;app.innerHTML=html;window.scrollTo(0,0)
 }
 function canvas(el){
@@ -464,9 +490,12 @@ function popup(html){
  dialog.innerHTML='<div class="stack"><div class="row"><h2>ArcLine</h2>'+button('close','×','circle')+'</div>'+html+'</div>'
  if(!dialog.open)dialog.showModal()
 }
+function syncHelp(){
+ popup('<h3>My run is missing</h3><p>1. Leave ArcLine recording on your Garmin if your ski day is still in progress. Open Garmin Connect on your phone; turn on Bluetooth and reconnect to internet.</p><p>2. Reopen Replay. Tap View live run if shown, or check Season after saving the day.</p><p>3. If it still does not appear, keep the original Garmin activity. Open the activity on <a href="https://connect.garmin.com/modern/activities" target="_blank" rel="noopener">Garmin Connect’s website</a>, use the gear menu and Export Original. Save the ZIP or FIT to Files (use a computer if necessary).</p><p>4. Open Season, then Import a run or backup. If ArcLine on the watch will not open, use the watch’s built-in Ski activity and export it afterwards.</p><p>Do not uninstall either app or clear app data. Use your original private setup code only if you have not paired yet.</p>'+button('close','Done','primary'))
+}
 function guide(){
  const title='<h3>Scan a saved run</h3><p>Press the top watch button to save. If “Tap to scan GPS + HR” appears, tap it before starting a new recording. For a longer day, import the Garmin activity below. Keep the codes private. Scan them here until the run opens.</p>'+button('scan','Scan watch replay','primary')
- popup('<h3>Automatic sync</h3><p>One-time private setup. When your watch and phone have internet, the app can fetch saved or live data while it is open.</p>'+button('syncPair','Set up private sync')+title+'<h3>Add to your iPhone</h3><p>Open this page in Safari. Choose Share → Add to Home Screen → Open as Web App. Open it once while online before leaving for the mountain.</p><h3>Import without a scan</h3><ol><li>Tap Start once on the watch. Keep recording through lift rides. Press the top button to save when you finish, then sync with Garmin Connect.</li><li>In Safari open the activity on <a href="https://connect.garmin.com/modern/activities" target="_blank" rel="noopener">Garmin Connect</a>. Use the gear menu and Export Original or Export to GPX. Request the desktop website if needed.</li><li>Open this app and choose Import. Select the downloaded ZIP, FIT, GPX, TCX or ArcLine backup in Files.</li></ol><p>Original FIT preserves the most sensor data. GPS estimates path change, not ski-edge angle. This web app has no direct Bluetooth connection. Automatic sync needs internet and an explicitly paired watch.</p><h3>Privacy</h3><p>Files and camera frames are processed here. When private automatic sync is enabled, the watch transmits encrypted GPS and heart-rate packets through Garmin Connect to a private Cloudflare relay. The encryption key is provisioned locally during setup; the relay does not receive it. The relay is a temporary inbox, not a backup; packets are removed after durable phone save or expire after 48 hours. Files and photos are not uploaded by the Replay app. GitHub Pages serves the app files. A replay photo stays on this device and is excluded from backups. Use Season to save a private backup. It contains unencrypted location and pulse data.</p>'+button('update','Check for updates'))
+ popup('<h3>Automatic sync</h3><p>One-time private setup. When your watch and phone have internet, open View live run during a lift ride for the latest completed descent and a next-run cue. The watch keeps recording.</p>'+button('syncPair','Set up private sync')+title+'<h3>Add to your iPhone</h3><p>Open this page in Safari. Choose Share → Add to Home Screen → Open as Web App. Open it once while online before leaving for the mountain.</p><h3>Import without a scan</h3><ol><li>Tap Start once on the watch. Keep recording through lift rides. Press the top button to save when you finish, then sync with Garmin Connect.</li><li>In Safari open the activity on <a href="https://connect.garmin.com/modern/activities" target="_blank" rel="noopener">Garmin Connect</a>. Use the gear menu and Export Original or Export to GPX. Request the desktop website if needed.</li><li>Open this app and choose Import. Select the downloaded ZIP, FIT, GPX, TCX or ArcLine backup in Files.</li></ol><p>Original FIT preserves the most sensor data. GPS estimates path change, not ski-edge angle. This web app has no direct Bluetooth connection. Automatic sync needs internet and an explicitly paired watch.</p><h3>Privacy</h3><p>Files and camera frames are processed here. When private automatic sync is enabled, the watch transmits encrypted GPS and heart-rate packets through Garmin Connect to a private Cloudflare relay. The encryption key is provisioned locally during setup; the relay does not receive it. The relay is a temporary inbox, not a backup; packets are removed after durable phone save or expire after 48 hours. Files and photos are not uploaded by the Replay app. GitHub Pages serves the app files. A replay photo stays on this device and is excluded from backups. Use Season to save a private backup. It contains unencrypted location and pulse data.</p>'+button('syncHelp','My run is missing')+button('update','Check for updates'))
 }
 function database(){
  return new Promise((resolve,reject)=>{
@@ -568,7 +597,7 @@ dialog.onclose=()=>{stopCamera?.();stopCamera=null;finishUpdate()}
 document.onvisibilitychange=()=>{if(document.hidden){pause();if(stopCamera)dialog.close()}}
 window.onresize=()=>draw()
 const actions={
- home,trails:browse,season:historyView,history:historyView,syncPair:privatePairDialog,syncPairSave:privateSavePair,syncLive:liveSyncView,guide,close:()=>dialog.close(),backup,scan,play,
+ home,trails:browse,season:historyView,history:historyView,syncPair:privatePairDialog,syncPairSave:privateSavePair,syncLive:liveSyncView,syncHelp,guide,close:()=>dialog.close(),backup,scan,play,
  import:()=>{dialog.close();$('#file').click()},
  sample:()=>openRun({...sample(trails.find(t=>t.resort==='Bear Creek'&&t.name==='Broadway')),goal}),
  closeSample:home,prev:()=>selectTurn(selected-1),next:()=>selectTurn(selected+1),
@@ -605,7 +634,7 @@ async function boot(){
     check()
    }
    reg.onupdatefound=watch;watch()
-   navigator.serviceWorker.ready.then(()=>$('#status').textContent='Offline ready · Web 1.5.0')
+   navigator.serviceWorker.ready.then(()=>$('#status').textContent='Offline ready · Web 1.6.0')
    let checked=Date.now()
    const refresh=()=>{
     checked=Date.now()

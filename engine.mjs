@@ -340,9 +340,58 @@ function windows(d){
    }
   }
  }
+ // A descent is live-reviewable only after the following climb confirms it ended.
+ // Saved-day breakdown still includes the final descent at Stop.
+ const confirmedParts=parts.slice()
  if(detected&&!climbing)keep(top,bottom)
  if(climbing&&top>bottom)lifts.push([bottom+1,top])
- return {parts,lifts}
+ return {parts,lifts,confirmedParts,climbing}
+}
+// Preview the completed descents from the in-progress, contiguous watch stream.
+ // No derived run is saved or treated as a completed day. The latest open descent
+ // is deliberately excluded until a following lift has been detected.
+export function liveDescentReview(session,trails,cache=new Map()){
+ const data=session?.data
+ if(!Array.isArray(data)||data.length<2)return {count:0,latest:null,previous:null,onLift:false}
+ const w=windows(data),parts=w.confirmedParts
+ const summarize=(range,index)=>{
+  const [a,b]=range,first=data[a],last=data[b]
+  const k=[session.started,first.t,last.t,b-a+1].join(':')
+  let item=cache.get(k)
+  if(!item){
+   const points=data.slice(a,b+1)
+   const trail=match(trails,points)
+   const q=review({started:first.t,stopped:last.t,data:points,expectedSamples:points.length})
+   const reliable=q.breaks===0&&q.timeline.unknown===0
+   const meanSpeed=reliable&&q.timeline.ski>0?q.meters/q.timeline.ski:null
+   item={n:index+1,start:first.t,end:last.t,trailID:trail?.id??null,trailName:trail?.name??null,
+    duration:last.t-first.t,turns:reliable?q.clear.length:null,rhythm:reliable?q.score:null,
+    symmetry:reliable?q.symmetry:null,avgTurn:reliable?q.avg:null,meanSpeed,
+    pulse:reliable?q.pulse:null,reliable}
+   cache.set(k,item)
+   if(cache.size>64)cache.delete(cache.keys().next().value)
+  }
+  return item
+ }
+ if(!parts.length)return {count:0,latest:null,previous:null,onLift:w.climbing}
+ const latest=summarize(parts.at(-1),parts.length-1)
+ let previous=null
+ if(latest.trailID&&latest.reliable){
+  for(let i=parts.length-2;i>=0;i--){
+   const candidate=summarize(parts[i],i)
+   if(candidate.trailID===latest.trailID&&candidate.reliable){previous=candidate;break}
+  }
+ }
+ return {count:parts.length,latest,previous,onLift:w.climbing}
+}
+export function liftCoaching(latest,previous){
+ if(!latest)return 'Keep recording. Your first review will appear after a descent and a detected lift ride.'
+ if(!latest.reliable)return 'GPS gaps limit this review. Keep recording and compare a run with a clearer signal.'
+ if(latest.rhythm==null||latest.turns<4)return 'Not enough clear turns for a rhythm comparison yet. Try another comfortable run.'
+ if(latest.symmetry!=null&&latest.symmetry<90)return 'On similar terrain, aim for even turn timing in both directions rather than chasing speed.'
+ if(previous?.rhythm!=null&&latest.rhythm<previous.rhythm-5)return 'Your turn timing was less even than the previous run on this trail. Try returning to a comfortable, steady cadence.'
+ if(latest.avgTurn!=null)return 'On similar terrain, aim for a comfortable, consistent cadence around '+latest.avgTurn.toFixed(1)+' seconds per turn.'
+ return 'Focus on smooth, consistent turns rather than speed.'
 }
 // Keep the original session as the only saved item. Derived runs share
 // its ID, so comparisons must also identify the start of the descent.
